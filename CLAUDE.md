@@ -241,7 +241,29 @@ View → composable / TanStack Query → getApi().request → maintenance-admin
 
 ## Git
 
-提交说明沿用现有历史：`feat:`、`fix:`、`test:`、`build:`，主题用简短中文，说明行为而不是文件清单。
+本仓库用 git-flow。生产分支是 `main`，集成分支是 `develop`。功能、发布、热修都从这两条分支拉出，做完再汇回去。不要在 `main` 或 `develop` 上直接改。
+
+| 分支 | 起点 | 汇入 | 用途 |
+| --- | --- | --- | --- |
+| `main` | — | — | 生产。只接收发布和热修 |
+| `develop` | `main` | — | 下一版的集成。功能在这里会合 |
+| `feature/<名>` | `develop` | `develop` | 日常功能 |
+| `release/<版本>` | `develop` | `main`，并回到 `develop` | 准备发布。只修发布问题 |
+| `hotfix/<名>` | `main` | `main`，并回到 `develop` | 生产线上的修复 |
+| `support/<名>` | 要维护的旧版本 | — | 旧版本维护 |
+
+版本标签不加前缀。本地配置在 `.git/config` 的 `gitflow.*`：`gitflow.branch.master` 是 `main`，`gitflow.branch.develop` 是 `develop`，前缀分别是 `feature/`、`release/`、`hotfix/`、`support/`。
+
+```bash
+git flow feature start 工作线    # 从 develop 拉出 feature/工作线
+git flow feature finish 工作线   # 合回 develop 并删掉功能分支
+git flow release start 0.2.0
+git flow hotfix start 退出会话
+```
+
+没有 git-flow 命令时按上表手动建分支，前缀和起点保持一致。合回时用普通合并，不要改写已经推送的历史。
+
+提交说明沿用现有历史：`feat:`、`fix:`、`test:`、`build:`、`docs:`，主题用简短中文，说明行为而不是文件清单。
 
 ```
 feat: 把列表起止行写入地址栏
@@ -249,7 +271,7 @@ fix: 换人或刷新失败时拆掉上一份会话
 test: 补上登录、会话和列表窗口的缺口
 ```
 
-在功能分支上开发。不要直接把未验证的修改提交到 `main`。只在用户明确要求时提交或推送。
+未验证的修改留在功能分支上。只在用户明确要求时提交或推送。
 
 本仓库没有 worktree 脚本，也没有 CI 工作流。不要假设 `pnpm lint` 或 `pnpm contract:test` 存在。
 
