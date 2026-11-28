@@ -303,6 +303,33 @@ describe("user detail", () => {
     expect((wrapper.get("[data-testid=role-4]").element as HTMLInputElement).checked).toBe(true)
   })
 
+  it("replaces a clean cached snapshot when the detail is read again", async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const session = useSessionStore()
+    session.setAccessToken("token")
+    session.setPermissions(permissions)
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: "/system/user", component: { template: "<p>list</p>" } },
+        { path: "/system/user/:id", component: UserDetail },
+      ],
+    })
+    await router.push("/system/user/7")
+    await router.isReady()
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    queryClient.setQueryData(["users", "detail", 7], { ...user, email: "old@example.com", is_active: false })
+    queryClient.setQueryData(["users", "roles", 7, user.username], { roles: [{ id: 4, name: "ops" }], selected: [] })
+    const wrapper = mount(UserDetail, {
+      global: { plugins: [pinia, router, [VueQueryPlugin, { queryClient }]] },
+    })
+    await flushPromises()
+    expect((wrapper.get("[data-testid=user-email]").element as HTMLInputElement).value).toBe("kai@example.com")
+    expect((wrapper.get("[data-testid=user-active]").element as HTMLInputElement).checked).toBe(true)
+    expect((wrapper.get("[data-testid=role-4]").element as HTMLInputElement).checked).toBe(true)
+  })
+
   it("hides actions the operator cannot perform and does not probe roles it cannot read", async () => {
     const { wrapper } = await mountDetail(["admin:user:read", "admin:user:assign_role"])
     expect(wrapper.find("[data-testid=user-save]").exists()).toBe(false)

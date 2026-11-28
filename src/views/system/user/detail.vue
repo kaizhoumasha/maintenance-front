@@ -35,6 +35,14 @@ const pending = ref(false)
 const loadedId = ref<number | null>(null)
 const rolesReadyFor = ref<number | null>(null)
 const viewEpoch = ref(0)
+const appliedProfile = ref<{ email: string; isActive: boolean; allowMultiLogin: boolean } | null>(null)
+const appliedRoles = ref<number[] | null>(null)
+
+function sameIds(left: number[], right: number[]) {
+  if (left.length !== right.length) return false
+  const ordered = (values: number[]) => [...values].sort((first, second) => first - second)
+  return ordered(left).every((value, index) => value === ordered(right)[index])
+}
 
 function stillHere(id: number, epoch: number) {
   return userId.value === id && viewEpoch.value === epoch
@@ -74,6 +82,8 @@ watch(userId, () => {
   viewEpoch.value += 1
   loadedId.value = null
   rolesReadyFor.value = null
+  appliedProfile.value = null
+  appliedRoles.value = null
   notice.value = ""
   password.value = ""
   pending.value = false
@@ -86,10 +96,16 @@ watch(userId, () => {
 watch(
   record,
   (value) => {
-    if (!value || loadedId.value === value.id) return
+    if (!value || userId.value !== value.id) return
+    const current = appliedProfile.value
+    const dirty =
+      current !== null &&
+      (email.value !== current.email || isActive.value !== current.isActive || allowMultiLogin.value !== current.allowMultiLogin)
+    if (dirty) return
     email.value = value.email
     isActive.value = value.is_active
     allowMultiLogin.value = value.allow_multi_login
+    appliedProfile.value = { email: value.email, isActive: value.is_active, allowMultiLogin: value.allow_multi_login }
     loadedId.value = value.id
   },
   { immediate: true },
@@ -98,8 +114,10 @@ watch(
 watch(
   assignment,
   (value) => {
-    if (!value || userId.value === null || rolesReadyFor.value === userId.value) return
+    if (!value || userId.value === null) return
+    if (appliedRoles.value !== null && !sameIds(selected.value, appliedRoles.value)) return
     selected.value = [...value.selected]
+    appliedRoles.value = [...value.selected]
     rolesReadyFor.value = userId.value
   },
   { immediate: true },
@@ -130,12 +148,16 @@ async function saveProfile() {
       method: "PUT",
       body: JSON.stringify(updateUserBody({ email: email.value, isActive: isActive.value, allowMultiLogin: allowMultiLogin.value })),
     })
-    queryClient.setQueryData(["users", "detail", id], updated)
-    if (!stillHere(id, epoch)) return
-    loadedId.value = updated.id
-    email.value = updated.email
-    isActive.value = updated.is_active
-    allowMultiLogin.value = updated.allow_multi_login
+    if (stillHere(id, epoch)) {
+      queryClient.setQueryData(["users", "detail", id], updated)
+      loadedId.value = updated.id
+      email.value = updated.email
+      isActive.value = updated.is_active
+      allowMultiLogin.value = updated.allow_multi_login
+      appliedProfile.value = { email: updated.email, isActive: updated.is_active, allowMultiLogin: updated.allow_multi_login }
+    } else {
+      await queryClient.invalidateQueries({ queryKey: ["users", "detail", id] })
+    }
     await queryClient.invalidateQueries({ queryKey: ["users", "list"] })
     if (!stillHere(id, epoch)) return
     notice.value = "已保存"
@@ -191,10 +213,11 @@ async function saveRoles() {
       method: "PUT",
       body: JSON.stringify({ role_ids: roleIds }),
     })
-    if (!stillHere(id, epoch)) return
-    rolesReadyFor.value = id
     await queryClient.invalidateQueries({ queryKey: ["users", "roles", id] })
     if (!stillHere(id, epoch)) return
+    selected.value = roleIds
+    appliedRoles.value = [...roleIds]
+    rolesReadyFor.value = id
     notice.value = "已保存角色"
   } catch (error) {
     if (!stillHere(id, epoch)) return
