@@ -140,6 +140,37 @@ describe("user detail", () => {
     expect(request.mock.calls.filter((call) => call[1]?.method === "PUT").map((call) => call[0])).toEqual(["/api/v1/users/7"])
   })
 
+  it("drops a save that finishes after leaving and returning to the same user", async () => {
+    let finish: (value: unknown) => void = () => {}
+    const gate = new Promise((resolve) => {
+      finish = resolve
+    })
+    const lee = { ...user, id: 8, username: "lee", email: "lee@example.com" }
+    request.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (init?.method === "PUT" && path === "/api/v1/users/7") return gate
+      if (path === "/api/v1/users/8") return lee
+      if (path === "/api/v1/roles") return [{ id: 4, name: "ops" }]
+      if (String(path).startsWith("/api/v1/users?")) return { items: [], total: 0, start: 1, end: 1 }
+      return user
+    })
+    const { wrapper, router } = await mountDetail(permissions)
+    await wrapper.get("[data-testid=user-email]").setValue("kai-new@example.com")
+    const saving = wrapper.get("[data-testid=user-save]").trigger("click")
+    await flushPromises()
+    await router.push("/system/user/8")
+    await flushPromises()
+    await router.push("/system/user/7")
+    await flushPromises()
+    finish({ ...user, email: "stale@example.com", is_active: false })
+    await saving
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe("/system/user/7")
+    expect((wrapper.get("[data-testid=user-email]").element as HTMLInputElement).value).toBe("kai@example.com")
+    expect((wrapper.get("[data-testid=user-active]").element as HTMLInputElement).checked).toBe(true)
+    expect(wrapper.get("[data-testid=user-notice]").text()).not.toContain("已保存")
+    expect((wrapper.get("[data-testid=user-save]").element as HTMLButtonElement).disabled).toBe(false)
+  })
+
   it("does not keep the previous user's roles after the route changes", async () => {
     let finish: () => void = () => {}
     const gate = new Promise<void>((resolve) => {
@@ -245,6 +276,33 @@ describe("user detail", () => {
     expect(wrapper.get("[data-testid=user-notice]").text()).toContain("至少")
   })
 
+  it("fills the form and roles from the cached user when the detail opens", async () => {
+    // Value: protects=opening a user already in the query cache fills the email and role checks; fails_when=the record or assignment watch ignores the value present at mount and a later save sends defaults or an empty role set; why_new=detail tests start from an empty cache, so the watch always sees a later change; seam=none; no_claim=a refetch that replaces the cached object (this cache is fresh and is not refetched)
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const session = useSessionStore()
+    session.setAccessToken("token")
+    session.setPermissions(permissions)
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: "/system/user", component: { template: "<p>list</p>" } },
+        { path: "/system/user/:id", component: UserDetail },
+      ],
+    })
+    await router.push("/system/user/7")
+    await router.isReady()
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    queryClient.setQueryData(["users", "detail", 7], user)
+    queryClient.setQueryData(["users", "roles", 7, user.username], { roles: [{ id: 4, name: "ops" }], selected: [4] })
+    const wrapper = mount(UserDetail, {
+      global: { plugins: [pinia, router, [VueQueryPlugin, { queryClient }]] },
+    })
+    await flushPromises()
+    expect((wrapper.get("[data-testid=user-email]").element as HTMLInputElement).value).toBe("kai@example.com")
+    expect((wrapper.get("[data-testid=role-4]").element as HTMLInputElement).checked).toBe(true)
+  })
+
   it("hides actions the operator cannot perform and does not probe roles it cannot read", async () => {
     const { wrapper } = await mountDetail(["admin:user:read", "admin:user:assign_role"])
     expect(wrapper.find("[data-testid=user-save]").exists()).toBe(false)
@@ -253,5 +311,71 @@ describe("user detail", () => {
     expect(wrapper.text()).toContain("无法读取当前角色")
     expect(request.mock.calls.some((call) => call[0] === "/api/v1/roles")).toBe(false)
     expect(request.mock.calls.some((call) => String(call[0]).includes("filter="))).toBe(false)
+  })
+
+  // Value: protects=a non-numeric or oversized user id shows 用户不存在 and does not fetch; fails_when=those ids request /api/v1/users or render the editor; why_new=detail tests only open id 7, and userIdParam tests only 0, 12 and an array; seam=none; no_claim=router-view unmount (the page component is mounted directly, fake client)
+  it("shows a missing user for an id that is not a database id", async () => {
+    const missing = await mountDetail(permissions, "/system/user/abc")
+    expect(missing.wrapper.text()).toContain("用户不存在")
+    expect(missing.wrapper.find("[data-testid=user-email]").exists()).toBe(false)
+    expect(request).not.toHaveBeenCalled()
+
+    const oversized = await mountDetail(permissions, "/system/user/2147483648")
+    expect(oversized.wrapper.text()).toContain("用户不存在")
+    expect(oversized.wrapper.find("[data-testid=user-email]").exists()).toBe(false)
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  // Value: protects=a failed role list shows the server message and hides role saving; fails_when=the roles query error is swallowed or the save button still renders; why_new=detail tests a successful role probe and a 409 on save, not a failed role read; seam=none; no_claim=live role API (fake client)
+  it("shows the role-list error and does not offer a role save", async () => {
+    request.mockImplementation(async (path: string) => {
+      if (path === "/api/v1/roles") throw httpError(403, "没有访问权限")
+      return user
+    })
+    const { wrapper } = await mountDetail(permissions)
+    expect(wrapper.text()).toContain("没有访问权限")
+    expect(wrapper.find("[data-testid=user-roles-save]").exists()).toBe(false)
+    expect(wrapper.find("[data-testid=role-4]").exists()).toBe(false)
+  })
+
+  // Value: protects=saving a user the server no longer has leaves the detail for the list; fails_when=a 404 from the profile update no longer calls leaveMissing; why_new=the existing 404 test rejects the initial read, so the save catch never runs; seam=none; no_claim=list refetch (no mounted list query, fake client)
+  it("returns to the list when saving a user that is gone", async () => {
+    request.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (init?.method === "PUT") throw httpError(404, "用户不存在")
+      if (path === "/api/v1/roles") return [{ id: 4, name: "ops" }]
+      if (String(path).startsWith("/api/v1/users?")) return { items: [], total: 0, start: 1, end: 1 }
+      return user
+    })
+    const { wrapper, router } = await mountDetail(permissions)
+    await wrapper.get("[data-testid=user-save]").trigger("click")
+    await flushPromises()
+    expect(request).toHaveBeenCalledWith("/api/v1/users/7", {
+      method: "PUT",
+      body: JSON.stringify({ email: "kai@example.com", is_active: true, allow_multi_login: false }),
+    })
+    expect(router.currentRoute.value.path).toBe("/system/user")
+  })
+
+  // Value: protects=password reset still confirms when the current-user lookup fails and does not end this session; fails_when=a failed /users/me rejects the reset or calls handleUnauthorized; why_new=reset tests only a successful me response for another user and for yourself; seam=none; no_claim=cookie session (handleUnauthorized is mocked, fake client)
+  it("keeps the reset confirmation when the current user cannot be read", async () => {
+    request.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path === "/api/v1/users/me") throw new Error("offline")
+      if (init?.method === "POST") return undefined
+      if (path === "/api/v1/roles") return [{ id: 4, name: "ops" }]
+      if (String(path).startsWith("/api/v1/users?")) return { items: [], total: 0, start: 1, end: 1 }
+      return user
+    })
+    const { wrapper, router } = await mountDetail(permissions)
+    await wrapper.get("[data-testid=user-password]").setValue("secret12")
+    await wrapper.get("[data-testid=user-reset]").trigger("click")
+    await flushPromises()
+    expect(request).toHaveBeenCalledWith("/api/v1/users/7/reset-password", {
+      method: "POST",
+      body: JSON.stringify({ new_password: "secret12" }),
+    })
+    expect(handleUnauthorized).not.toHaveBeenCalled()
+    expect(wrapper.get("[data-testid=user-notice]").text()).toContain("已重置密码")
+    expect((wrapper.get("[data-testid=user-password]").element as HTMLInputElement).value).toBe("")
+    expect(router.currentRoute.value.path).toBe("/system/user/7")
   })
 })

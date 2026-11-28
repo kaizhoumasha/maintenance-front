@@ -34,6 +34,11 @@ const notice = ref("")
 const pending = ref(false)
 const loadedId = ref<number | null>(null)
 const rolesReadyFor = ref<number | null>(null)
+const viewEpoch = ref(0)
+
+function stillHere(id: number, epoch: number) {
+  return userId.value === id && viewEpoch.value === epoch
+}
 
 const canUpdate = computed(() => session.hasPermission("admin:user:update"))
 const canReset = computed(() => session.hasPermission("admin:user:reset_password"))
@@ -66,6 +71,7 @@ const {
 })
 
 watch(userId, () => {
+  viewEpoch.value += 1
   loadedId.value = null
   rolesReadyFor.value = null
   notice.value = ""
@@ -77,37 +83,46 @@ watch(userId, () => {
   allowMultiLogin.value = false
 })
 
-watch(record, (value) => {
-  if (!value || loadedId.value === value.id) return
-  email.value = value.email
-  isActive.value = value.is_active
-  allowMultiLogin.value = value.allow_multi_login
-  loadedId.value = value.id
-})
+watch(
+  record,
+  (value) => {
+    if (!value || loadedId.value === value.id) return
+    email.value = value.email
+    isActive.value = value.is_active
+    allowMultiLogin.value = value.allow_multi_login
+    loadedId.value = value.id
+  },
+  { immediate: true },
+)
 
-watch(assignment, (value) => {
-  if (!value || userId.value === null || rolesReadyFor.value === userId.value) return
-  selected.value = [...value.selected]
-  rolesReadyFor.value = userId.value
-})
+watch(
+  assignment,
+  (value) => {
+    if (!value || userId.value === null || rolesReadyFor.value === userId.value) return
+    selected.value = [...value.selected]
+    rolesReadyFor.value = userId.value
+  },
+  { immediate: true },
+)
 
 watch(userError, (error) => {
   const id = userId.value
   if (!error || id === null) return
   notice.value = formatUserError(error)
-  if (error instanceof HttpError && error.status === 404) void leaveMissing(id)
+  if (error instanceof HttpError && error.status === 404) void leaveMissing(id, viewEpoch.value)
 })
 
-async function leaveMissing(id: number) {
-  if (userId.value !== id) return
+async function leaveMissing(id: number, epoch: number) {
+  if (!stillHere(id, epoch)) return
   await queryClient.invalidateQueries({ queryKey: ["users", "list"] })
-  if (userId.value !== id) return
+  if (!stillHere(id, epoch)) return
   await router.replace("/system/user")
 }
 
 async function saveProfile() {
   if (pending.value || userId.value === null) return
   const id = userId.value
+  const epoch = viewEpoch.value
   pending.value = true
   notice.value = ""
   try {
@@ -116,29 +131,30 @@ async function saveProfile() {
       body: JSON.stringify(updateUserBody({ email: email.value, isActive: isActive.value, allowMultiLogin: allowMultiLogin.value })),
     })
     queryClient.setQueryData(["users", "detail", id], updated)
-    if (userId.value !== id) return
+    if (!stillHere(id, epoch)) return
     loadedId.value = updated.id
     email.value = updated.email
     isActive.value = updated.is_active
     allowMultiLogin.value = updated.allow_multi_login
     await queryClient.invalidateQueries({ queryKey: ["users", "list"] })
-    if (userId.value !== id) return
+    if (!stillHere(id, epoch)) return
     notice.value = "已保存"
   } catch (error) {
-    if (userId.value !== id) return
+    if (!stillHere(id, epoch)) return
     notice.value = formatUserError(error)
     if (error instanceof HttpError && error.status === 409) {
       await queryClient.invalidateQueries({ queryKey: ["users", "detail", id] })
     }
-    if (error instanceof HttpError && error.status === 404) await leaveMissing(id)
+    if (error instanceof HttpError && error.status === 404) await leaveMissing(id, epoch)
   } finally {
-    if (userId.value === id) pending.value = false
+    if (stillHere(id, epoch)) pending.value = false
   }
 }
 
 async function resetPassword() {
   if (pending.value || userId.value === null) return
   const id = userId.value
+  const epoch = viewEpoch.value
   pending.value = true
   notice.value = ""
   try {
@@ -151,21 +167,22 @@ async function resetPassword() {
       await handleUnauthorized()
       return
     }
-    if (userId.value !== id) return
+    if (!stillHere(id, epoch)) return
     password.value = ""
     notice.value = "已重置密码，该用户需要重新登录"
   } catch (error) {
-    if (userId.value !== id) return
+    if (!stillHere(id, epoch)) return
     notice.value = formatUserError(error)
-    if (error instanceof HttpError && error.status === 404) await leaveMissing(id)
+    if (error instanceof HttpError && error.status === 404) await leaveMissing(id, epoch)
   } finally {
-    if (userId.value === id) pending.value = false
+    if (stillHere(id, epoch)) pending.value = false
   }
 }
 
 async function saveRoles() {
   if (pending.value || userId.value === null) return
   const id = userId.value
+  const epoch = viewEpoch.value
   const roleIds = [...selected.value].sort((left, right) => left - right)
   pending.value = true
   notice.value = ""
@@ -174,20 +191,20 @@ async function saveRoles() {
       method: "PUT",
       body: JSON.stringify({ role_ids: roleIds }),
     })
-    if (userId.value !== id) return
+    if (!stillHere(id, epoch)) return
     rolesReadyFor.value = id
     await queryClient.invalidateQueries({ queryKey: ["users", "roles", id] })
-    if (userId.value !== id) return
+    if (!stillHere(id, epoch)) return
     notice.value = "已保存角色"
   } catch (error) {
-    if (userId.value !== id) return
+    if (!stillHere(id, epoch)) return
     notice.value = formatUserError(error)
     if (error instanceof HttpError && error.status === 409) {
       await queryClient.invalidateQueries({ queryKey: ["users", "roles", id] })
     }
-    if (error instanceof HttpError && error.status === 404) await leaveMissing(id)
+    if (error instanceof HttpError && error.status === 404) await leaveMissing(id, epoch)
   } finally {
-    if (userId.value === id) pending.value = false
+    if (stillHere(id, epoch)) pending.value = false
   }
 }
 </script>
