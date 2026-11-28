@@ -46,7 +46,7 @@ pnpm build     # vue-tsc --noEmit && vite build
 | 技术栈 | 当前版本 | 说明 |
 | --- | --- | --- |
 | **Node.js** | 20.19+ / 22.12+ | Vite 7 的要求 |
-| **pnpm** | 当前使用 12 | 只用 pnpm，不要引入 npm 或 yarn 锁文件 |
+| **pnpm** | 12.23.0 | 写在 `package.json` 的 `packageManager`。只用 pnpm，不要引入 npm 或 yarn 锁文件 |
 | **Vue** | 3.5 | 只用 Composition API 和 `<script setup>` |
 | **TypeScript** | 5.9 | `strict: true`，路径别名 `@/` → `src/` |
 | **Vite** | 7.3 | 开发服务器兼 Vitest 配置 |
@@ -273,7 +273,7 @@ test: 补上登录、会话和列表窗口的缺口
 
 未验证的修改留在功能分支上。只在用户明确要求时提交或推送。
 
-本仓库没有 worktree 脚本，也没有 CI 工作流。不要假设 `pnpm lint` 或 `pnpm contract:test` 存在。
+本仓库没有 worktree 脚本。CI 在 `.github/workflows/ci.yml`：拉取请求，以及对 `main`、`develop` 的推送，用 Node 22 和 `packageManager` 里的 pnpm 跑 `pnpm test` 与 `pnpm build`。不要假设 `pnpm lint` 或 `pnpm contract:test` 存在。
 
 ## 开发注意事项
 

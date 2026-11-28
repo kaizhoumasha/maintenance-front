@@ -1,6 +1,7 @@
 {
   "name": "maintenance-front",
   "private": true,
+  "packageManager": "pnpm@12.23.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
