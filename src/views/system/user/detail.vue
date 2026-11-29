@@ -262,7 +262,7 @@ async function saveRoles() {
     <RouterLink to="/system/user" class="text-sm text-oxide hover:text-ink">返回列表</RouterLink>
     <h1 class="mt-3 text-2xl font-medium">用户详情</h1>
     <p v-if="userId === null" class="mt-4 text-sm text-alert">用户不存在</p>
-    <p v-else-if="userPending || loadedId !== userId" class="mt-4 text-sm text-oxide">正在读取</p>
+    <p v-else-if="userPending || (record && loadedId !== userId)" class="mt-4 text-sm text-oxide">正在读取</p>
     <p v-else-if="record" class="mt-2 font-mono text-sm text-lane">{{ record.username }}</p>
     <p data-testid="user-notice" class="mt-4 min-h-5 text-sm text-alert" role="alert">{{ notice }}</p>
 

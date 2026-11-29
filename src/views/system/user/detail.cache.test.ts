@@ -3,6 +3,7 @@ import { QueryClient, VueQueryPlugin } from "@tanstack/vue-query"
 import { createPinia, setActivePinia } from "pinia"
 import { describe, expect, it, vi } from "vitest"
 import { createMemoryHistory, createRouter } from "vue-router"
+import { HttpError } from "@/api/client"
 import { useSessionStore } from "@/auth/session"
 import UserDetail from "@/views/system/user/detail.vue"
 
@@ -69,5 +70,34 @@ describe("cached user detail", () => {
     expect(active.checked).toBe(false)
     release()
     await flushPromises()
+  })
+
+  it("shows a read failure instead of a permanent loading line", async () => {
+    request.mockImplementation((path: string) => {
+      if (path === "/api/v1/users/7") {
+        return Promise.reject(new HttpError(403, { trace_id: "t", code: "X", message: "没有访问权限", detail: null }, null))
+      }
+      return Promise.resolve({ id: 1 })
+    })
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const session = useSessionStore()
+    session.setAccessToken("token")
+    session.setPermissions(["admin:user:read"])
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: "/system/user", component: { template: "<p>list</p>" } },
+        { path: "/system/user/:id", component: UserDetail },
+      ],
+    })
+    await router.push("/system/user/7")
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const wrapper = mount(UserDetail, {
+      global: { plugins: [pinia, router, [VueQueryPlugin, { queryClient }]] },
+    })
+    await flushPromises()
+    expect(wrapper.text()).not.toContain("正在读取")
+    expect(wrapper.get("[data-testid=user-notice]").text()).toBe("没有访问权限")
   })
 })
