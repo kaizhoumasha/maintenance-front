@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { createMemoryHistory, createRouter } from "vue-router"
 import { HttpError } from "@/api/client"
 import { useSessionStore } from "@/auth/session"
+import { buildUserFilter, emptyUserFilter } from "@/views/system/user/model"
 import UserIndex from "@/views/system/user/index.vue"
 
 const request = vi.hoisted(() => vi.fn())
@@ -257,5 +258,75 @@ describe("user list", () => {
     await creating
     await flushPromises()
     expect(posts()).toHaveLength(1)
+  })
+
+  // Value: protects=a creation filter with only a start or only an end is shown in the matching field and sent back as ge or le; fails_when=readUserFilter drops one-sided created_at bounds or the date inputs are not applied; why_new=buildUserFilter tests write ge and le, and the page roundtrip uses between because both fields are set; seam=none; no_claim=server-side date evaluation (fake client, local datetime conversion)
+  it("restores a one-sided creation time and writes the other bound", async () => {
+    const from = "2026-01-01T08:30"
+    const built = buildUserFilter({ ...emptyUserFilter(), createdFrom: from })
+    const { wrapper, router } = await mountIndex(["admin:user:list"], `/system/user?filter=${encodeURIComponent(built.filter ?? "")}`)
+    expect((wrapper.get("[data-testid=filter-from]").element as HTMLInputElement).value).toBe(from)
+    expect((wrapper.get("[data-testid=filter-to]").element as HTMLInputElement).value).toBe("")
+
+    await wrapper.get("[data-testid=filter-from]").setValue("")
+    await wrapper.get("[data-testid=filter-to]").setValue("2026-01-02T18:00")
+    await wrapper.get("[data-testid=filter-apply]").trigger("click")
+    await flushPromises()
+
+    const filter = JSON.parse(String(router.currentRoute.value.query.filter)) as {
+      conditions: Array<{ field: string; op: string; value: string }>
+    }
+    expect(filter.conditions).toEqual([{ field: "created_at", op: "le", value: filter.conditions[0]?.value }])
+    expect(filter.conditions[0]?.value.endsWith("Z")).toBe(true)
+    expect((wrapper.get("[data-testid=filter-from]").element as HTMLInputElement).value).toBe("")
+    expect((wrapper.get("[data-testid=filter-to]").element as HTMLInputElement).value).toBe("2026-01-02T18:00")
+  })
+
+  // Value: protects=the list shows a locale creation time and the original text when the timestamp cannot be parsed; fails_when=the cell prints the raw ISO or Invalid Date after the NaN guard is removed; why_new=list tests assert the name and email but never the created_at cell, and model tests never call formatTimestamp; seam=none; no_claim=a specific timezone (expected text uses the same Intl options as the page, fake client)
+  it("shows a local creation time and leaves an unparseable value as written", async () => {
+    const valid = "2026-01-01T00:00:00.000Z"
+    const invalid = "not-a-date"
+    request.mockImplementation(async () =>
+      page([
+        user,
+        { ...user, id: 8, username: "lee", email: "lee@example.com", created_at: invalid },
+      ]),
+    )
+    const { wrapper } = await mountIndex(["admin:user:list"])
+    const formatted = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short", hour12: false }).format(new Date(valid))
+    expect(wrapper.text()).toContain(formatted)
+    expect(wrapper.text()).not.toContain(valid)
+    expect(wrapper.text()).toContain(invalid)
+    expect(wrapper.text()).not.toContain("Invalid Date")
+  })
+
+  it("clears a list error after a later window succeeds and keeps a newer notice", async () => {
+    let failNextWindow = true
+    request.mockImplementation(async (path: string, init?: { method?: string }) => {
+      if (init?.method === "POST") return user
+      if (failNextWindow && path.includes("start=21")) {
+        return Promise.reject(new HttpError(503, { trace_id: "t", code: "X", message: "down", detail: null }, null))
+      }
+      return page([user], 40)
+    })
+    const { wrapper } = await mountIndex(["admin:user:list", "admin:user:create"])
+    await wrapper.get("[data-testid=next-window]").trigger("click")
+    await flushPromises()
+    expect(wrapper.get("[data-testid=user-notice]").text()).toBe("暂时不可用")
+
+    await wrapper.get("[data-testid=previous-window]").trigger("click")
+    await flushPromises()
+    expect(wrapper.get("[data-testid=user-notice]").text()).toBe("")
+
+    await wrapper.get("[data-testid=next-window]").trigger("click")
+    await flushPromises()
+    failNextWindow = false
+    await wrapper.get("[data-testid=user-create-toggle]").trigger("click")
+    await wrapper.get("[data-testid=create-username]").setValue("lee")
+    await wrapper.get("[data-testid=create-email]").setValue("lee@example.com")
+    await wrapper.get("[data-testid=create-password]").setValue("secret12")
+    await wrapper.get("[data-testid=user-create-submit]").trigger("click")
+    await flushPromises()
+    expect(wrapper.get("[data-testid=user-notice]").text()).toBe("已创建")
   })
 })

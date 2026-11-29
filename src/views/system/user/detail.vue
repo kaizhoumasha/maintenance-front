@@ -35,8 +35,19 @@ const pending = ref(false)
 const loadedId = ref<number | null>(null)
 const rolesReadyFor = ref<number | null>(null)
 const viewEpoch = ref(0)
+watch(userId, () => {
+  viewEpoch.value += 1
+}, { flush: "sync" })
 const appliedProfile = ref<{ email: string; isActive: boolean; allowMultiLogin: boolean } | null>(null)
 const appliedRoles = ref<number[] | null>(null)
+let detailSerial = 0
+const savedThrough = ref(0)
+
+function startedBeforeSave(value: UserRecord) {
+  const read = value as UserRecord & { fetchSerial?: number; fetchEpoch?: number }
+  if (typeof read.fetchEpoch === "number" && read.fetchEpoch !== viewEpoch.value) return true
+  return typeof read.fetchSerial === "number" && read.fetchSerial <= savedThrough.value
+}
 
 function sameIds(left: number[], right: number[]) {
   if (left.length !== right.length) return false
@@ -56,7 +67,12 @@ const canReadAssignment = computed(() => session.hasPermission("admin:role:read"
 const { data: record, error: userError, isPending: userPending } = useQuery({
   queryKey: computed(() => ["users", "detail", userId.value]),
   enabled: computed(() => userId.value !== null),
-  queryFn: () => getApi().request<UserRecord>(`/api/v1/users/${userId.value}`),
+  queryFn: async ({ signal }): Promise<UserRecord> => {
+    const fetchSerial = ++detailSerial
+    const fetchEpoch = viewEpoch.value
+    const data = await getApi().request<UserRecord>(`/api/v1/users/${userId.value}`, { signal })
+    return Object.assign({ ...data }, { fetchSerial, fetchEpoch })
+  },
 })
 
 const {
@@ -78,12 +94,20 @@ const {
   },
 })
 
-watch(userId, () => {
-  viewEpoch.value += 1
+function applyProfile(value: UserRecord) {
+  email.value = value.email
+  isActive.value = value.is_active
+  allowMultiLogin.value = value.allow_multi_login
+  appliedProfile.value = { email: value.email, isActive: value.is_active, allowMultiLogin: value.allow_multi_login }
+  loadedId.value = value.id
+}
+
+watch(userId, (id) => {
   loadedId.value = null
   rolesReadyFor.value = null
   appliedProfile.value = null
   appliedRoles.value = null
+  savedThrough.value = 0
   notice.value = ""
   password.value = ""
   pending.value = false
@@ -91,22 +115,21 @@ watch(userId, () => {
   email.value = ""
   isActive.value = true
   allowMultiLogin.value = false
+  if (id === null) return
+  const cached = queryClient.getQueryData<UserRecord>(["users", "detail", id])
+  if (cached?.id === id) applyProfile(cached)
 })
 
 watch(
   record,
   (value) => {
-    if (!value || userId.value !== value.id) return
+    if (!value || userId.value !== value.id || startedBeforeSave(value)) return
     const current = appliedProfile.value
     const dirty =
       current !== null &&
       (email.value !== current.email || isActive.value !== current.isActive || allowMultiLogin.value !== current.allowMultiLogin)
     if (dirty) return
-    email.value = value.email
-    isActive.value = value.is_active
-    allowMultiLogin.value = value.allow_multi_login
-    appliedProfile.value = { email: value.email, isActive: value.is_active, allowMultiLogin: value.allow_multi_login }
-    loadedId.value = value.id
+    applyProfile(value)
   },
   { immediate: true },
 )
@@ -149,6 +172,8 @@ async function saveProfile() {
       body: JSON.stringify(updateUserBody({ email: email.value, isActive: isActive.value, allowMultiLogin: allowMultiLogin.value })),
     })
     if (stillHere(id, epoch)) {
+      savedThrough.value = detailSerial
+      await queryClient.cancelQueries({ queryKey: ["users", "detail", id] })
       queryClient.setQueryData(["users", "detail", id], updated)
       loadedId.value = updated.id
       email.value = updated.email
@@ -237,11 +262,11 @@ async function saveRoles() {
     <RouterLink to="/system/user" class="text-sm text-oxide hover:text-ink">返回列表</RouterLink>
     <h1 class="mt-3 text-2xl font-medium">用户详情</h1>
     <p v-if="userId === null" class="mt-4 text-sm text-alert">用户不存在</p>
-    <p v-else-if="userPending" class="mt-4 text-sm text-oxide">正在读取</p>
+    <p v-else-if="userPending || loadedId !== userId" class="mt-4 text-sm text-oxide">正在读取</p>
     <p v-else-if="record" class="mt-2 font-mono text-sm text-lane">{{ record.username }}</p>
     <p data-testid="user-notice" class="mt-4 min-h-5 text-sm text-alert" role="alert">{{ notice }}</p>
 
-    <form v-if="record" class="mt-8 border border-rule bg-plate p-5" @submit.prevent="saveProfile">
+    <form v-if="record && loadedId === userId" class="mt-8 border border-rule bg-plate p-5" @submit.prevent="saveProfile">
       <label class="block font-mono text-[11px] tracking-[0.12em] text-oxide">
         邮箱
         <input v-model="email" data-testid="user-email" class="plate-field" :disabled="!canUpdate" />
@@ -267,7 +292,7 @@ async function saveRoles() {
       </button>
     </form>
 
-    <form v-if="record && canReset" class="mt-4 border border-rule p-5" @submit.prevent="resetPassword">
+    <form v-if="record && loadedId === userId && canReset" class="mt-4 border border-rule p-5" @submit.prevent="resetPassword">
       <h2 class="text-base font-medium">重置密码</h2>
       <p class="mt-2 text-sm text-oxide">重置密码会使该用户已有会话失效。</p>
       <label class="mt-4 block font-mono text-[11px] tracking-[0.12em] text-oxide">
@@ -279,7 +304,7 @@ async function saveRoles() {
       </button>
     </form>
 
-    <section v-if="record" class="mt-4 border border-rule p-5">
+    <section v-if="record && loadedId === userId" class="mt-4 border border-rule p-5">
       <h2 class="text-base font-medium">角色</h2>
       <p v-if="!canReadAssignment" class="mt-2 text-sm text-oxide">无法读取当前角色，因此不能在这里替换。</p>
       <p v-else-if="rolesPending" class="mt-2 text-sm text-oxide">正在读取角色</p>

@@ -117,6 +117,7 @@ describe("user requests", () => {
 
   it("moves an emptied window back and pulls the end onto the total", () => {
     expect(settleUserWindow({ start: 21, end: 40 }, 0, 20)).toEqual({ start: 1, end: 20 })
+    expect(settleUserWindow({ start: 21, end: 40 }, 0, 30)).toEqual({ start: 1, end: 20 })
     expect(settleUserWindow({ start: 1, end: 40 }, 25, 25)).toEqual({ start: 1, end: 25 })
     expect(settleUserWindow({ start: 1, end: 20 }, 0, 0)).toEqual({ start: 1, end: 20 })
   })

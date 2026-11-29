@@ -76,8 +76,15 @@ watch(users, (result) => {
   if (next.start !== range.value.start || next.end !== range.value.end) void replaceRange(next)
 })
 
+let listNotice = ""
 watch(listError, (error) => {
-  if (error) notice.value = formatUserError(error)
+  if (error) {
+    listNotice = formatUserError(error)
+    notice.value = listNotice
+    return
+  }
+  if (listNotice !== "" && notice.value === listNotice) notice.value = ""
+  listNotice = ""
 })
 
 function draft(): UserFilterInput {
