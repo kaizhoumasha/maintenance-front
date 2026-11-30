@@ -129,6 +129,40 @@ export function heldRoleIds(roles: readonly { id: number }[], totals: readonly n
   return roles.filter((_, index) => (totals[index] ?? 0) > 0).map((role) => role.id)
 }
 
+const LIST_ROUTE_LIMIT = 100
+const LIST_ROUTE_RESERVE = 20
+const LIST_ROUTE_WINDOW_MS = 60_000
+
+export function mergeRoleIds(applied: readonly number[], selected: readonly number[], fresh: readonly number[]): number[] {
+  const wanted = new Set(selected)
+  const baseline = new Set(applied)
+  const removed = new Set(applied.filter((id) => !wanted.has(id)))
+  const next = new Set(fresh.filter((id) => !removed.has(id)))
+  for (const id of selected) if (!baseline.has(id)) next.add(id)
+  return [...next].sort((left, right) => left - right)
+}
+
+export function takeListBudget(
+  usedAt: readonly number[],
+  now: number,
+  count: number,
+  limit = LIST_ROUTE_LIMIT,
+  reserve = LIST_ROUTE_RESERVE,
+): { ok: boolean; usedAt: number[] } {
+  const fresh = usedAt.filter((stamp) => now >= stamp && now - stamp < LIST_ROUTE_WINDOW_MS)
+  if (count < 1) return { ok: true, usedAt: fresh }
+  if (fresh.length + count > limit - reserve) return { ok: false, usedAt: fresh }
+  return { ok: true, usedAt: [...fresh, ...Array.from({ length: count }, () => now)] }
+}
+
+let listProbeStamps: number[] = []
+
+export function reserveListProbes(count: number, now = Date.now()): boolean {
+  const next = takeListBudget(listProbeStamps, now, count)
+  listProbeStamps = next.usedAt
+  return next.ok
+}
+
 export function settleUserWindow(range: RowRange, itemCount: number, total: number): RowRange {
   if (total < 1) return range.start === 1 ? range : DEFAULT_RANGE
   if (range.start > total) return lastWindow(range, total)

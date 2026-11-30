@@ -9,7 +9,9 @@ import { useSessionStore } from "@/auth/session"
 import {
   formatUserError,
   heldRoleIds,
+  mergeRoleIds,
   membershipFilter,
+  reserveListProbes,
   resetPasswordBody,
   updateUserBody,
   userIdParam,
@@ -83,14 +85,11 @@ const {
 } = useQuery({
   queryKey: computed(() => ["users", "roles", userId.value, record.value?.username]),
   enabled: computed(() => canReadAssignment.value && record.value?.id === userId.value),
-  queryFn: async () => {
+  queryFn: async ({ signal }) => {
     const current = record.value
     if (!current) throw new Error("缺少用户")
-    const roles = await getApi().request<RoleOption[]>("/api/v1/roles")
-    const pages = await Promise.all(
-      roles.map((role) => getApi().request<UserPage>(userListPath({ start: 1, end: 1 }, membershipFilter(current.username, role.id)))),
-    )
-    return { roles, selected: heldRoleIds(roles, pages.map((page) => page.total)) }
+    const roles = await getApi().request<RoleOption[]>("/api/v1/roles", { signal })
+    return { roles, selected: await probeMembership(current.username, roles, signal) }
   },
 })
 
@@ -226,14 +225,35 @@ async function resetPassword() {
   }
 }
 
+function listBudgetError() {
+  return new HttpError(
+    400,
+    { trace_id: "", code: "LIST_BUDGET", message: "角色读取会占满用户列表的请求限额，请稍后再试", detail: null },
+    null,
+  )
+}
+
+async function probeMembership(username: string, roles: RoleOption[], signal?: AbortSignal) {
+  if (!reserveListProbes(roles.length)) throw listBudgetError()
+  const pages = await Promise.all(
+    roles.map((role) =>
+      getApi().request<UserPage>(userListPath({ start: 1, end: 1 }, membershipFilter(username, role.id)), { signal }),
+    ),
+  )
+  return heldRoleIds(roles, pages.map((page) => page.total))
+}
+
 async function saveRoles() {
-  if (pending.value || userId.value === null) return
+  if (pending.value || userId.value === null || record.value?.username === undefined) return
   const id = userId.value
   const epoch = viewEpoch.value
-  const roleIds = [...selected.value].sort((left, right) => left - right)
+  const username = record.value.username
   pending.value = true
   notice.value = ""
   try {
+    const roles = await getApi().request<RoleOption[]>("/api/v1/roles")
+    const fresh = await probeMembership(username, roles)
+    const roleIds = mergeRoleIds(appliedRoles.value ?? [], [...selected.value], fresh)
     await getApi().request(`/api/v1/users/${id}/roles`, {
       method: "PUT",
       body: JSON.stringify({ role_ids: roleIds }),

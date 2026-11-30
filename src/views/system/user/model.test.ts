@@ -6,10 +6,12 @@ import {
   emptyUserFilter,
   formatUserError,
   heldRoleIds,
+  mergeRoleIds,
   membershipFilter,
   readUserFilter,
   resetPasswordBody,
   settleUserWindow,
+  takeListBudget,
   updateUserBody,
   userIdParam,
   userListPath,
@@ -113,6 +115,19 @@ describe("user requests", () => {
 
   it("keeps role ids whose probe found a row", () => {
     expect(heldRoleIds([{ id: 1 }, { id: 2 }, { id: 3 }], [0, 2, 1])).toEqual([2, 3])
+  })
+
+  it("keeps a role granted after the page opened and still applies the operator's toggles", () => {
+    expect(mergeRoleIds([4], [4], [4, 9])).toEqual([4, 9])
+    expect(mergeRoleIds([4], [], [4, 9])).toEqual([9])
+    expect(mergeRoleIds([4], [4, 5], [9])).toEqual([5, 9])
+  })
+
+  it("leaves list-route capacity after membership probes and forgets them after a minute", () => {
+    const first = takeListBudget([], 1_000, 80)
+    expect(first.ok).toBe(true)
+    expect(takeListBudget(first.usedAt, 1_000, 1).ok).toBe(false)
+    expect(takeListBudget(first.usedAt, 61_000, 80).ok).toBe(true)
   })
 
   it("moves an emptied window back and pulls the end onto the total", () => {
