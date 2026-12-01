@@ -1,0 +1,108 @@
+import { flushPromises, mount } from "@vue/test-utils"
+import { QueryClient, VueQueryPlugin } from "@tanstack/vue-query"
+import { createPinia, setActivePinia } from "pinia"
+import { beforeEach, describe, expect, it, vi } from "vitest"
+import { createMemoryHistory, createRouter } from "vue-router"
+import { useSessionStore } from "@/auth/session"
+import SmtManual from "@/views/runtime/smt-manual/index.vue"
+
+const request = vi.hoisted(() => vi.fn())
+vi.mock("@/app/api", () => ({ getApi: () => ({ request }) }))
+
+const line = {
+  id: 3,
+  line_code: "KT16",
+  line_name: "KT16",
+  business_code: "smt_manual",
+  is_enabled: true,
+  device_bindings: { SCAN1: "STATION_SCAN9" },
+  position_bindings: { FIVE_RACK: "KT16" },
+  positions: [{ position_code: "KT16", capacity: 3 }],
+}
+
+const snapshot = {
+  observed_at_ms: 1_000,
+  work_line_id: 3,
+  line_code: "KT16",
+  line_name: "KT16",
+  is_enabled: true,
+  outstanding: false,
+  task: { task_id: "TASK-1", business_type: "outbound", status: "EXECUTING", issued_timestamp: 900, other_open_count: 0 },
+  recent_task: { task_id: "TASK-0", business_type: "inbound", status: "COMPLETED", issued_timestamp: 700, closed_at_ms: 800, cancel_reason: null },
+  positions: [{ code: "FIVE_RACK", object: "rack", capacity: 3, occupied: 1, in_transit: 0 }],
+  scans: [{ code: "SCAN1", device_id: 8, device_code: "STATION_SCAN9", interactions: [{ kind: "COMMAND", at_ms: 800, body: { command_code: "CMD-1" }, command_code: "CMD-1" }] }],
+  inlet: { bins: [] },
+  outlet: { bins: [], return_batch: { request: {}, response: {}, members: [{ sequence_no: 1, bin_code: "B-1", return_state: "READY", target: { rack_id: "R-1" } }], history_limit: 10, current_batch_limit: 4 } },
+  racks: { FIVE_RACK: [] },
+}
+
+async function mountPage(permissions = ["asset:workline:read"]) {
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const session = useSessionStore()
+  session.setAccessToken("token")
+  session.setPermissions(permissions)
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: "/runtime/smt-manual", component: SmtManual }] })
+  await router.push("/runtime/smt-manual")
+  await router.isReady()
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const wrapper = mount(SmtManual, { global: { plugins: [pinia, router, [VueQueryPlugin, { queryClient }]] } })
+  await flushPromises()
+  return wrapper
+}
+
+describe("SMT manual page", () => {
+  beforeEach(() => {
+    request.mockReset()
+    request.mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/v1/work-lines?")) return { items: [line], total: 1 }
+      if (path === "/api/v1/work-lines/3/smt-manual") return snapshot
+      throw new Error(`unexpected request ${path}`)
+    })
+  })
+
+  it("renders the selected line, task, point and scan interaction", async () => {
+    const wrapper = await mountPage()
+    expect(wrapper.text()).toContain("SMT 人工作业")
+    expect(wrapper.text()).toContain("KT16")
+    expect(wrapper.text()).toContain("TASK-1")
+    expect(wrapper.text()).toContain("FIVE_RACK")
+    expect(wrapper.text()).toContain("STATION_SCAN9")
+    await wrapper.get("button[aria-label=\"SCAN1\"]").trigger("click")
+    expect(wrapper.text()).toContain("CMD-1")
+    expect(wrapper.text()).toContain("最近 TASK-0")
+    await wrapper.findAll("button").find((button) => button.text().includes("回流交接"))?.trigger("click")
+    expect(wrapper.text()).toContain("B-1")
+  })
+  it("renders a rack without a rotate action", async () => {
+    request.mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/v1/work-lines?")) return { items: [line], total: 1 }
+      if (path === "/api/v1/work-lines/3/smt-manual") {
+        return { ...snapshot, racks: { FIVE_RACK: [{ rack_id: "R-1", rack_face: "A", enter: { dispatch: "accepted", arrival: "arrived", dispatched_at_ms: 1, arrived_at_ms: 2, request: null, callback: null, failure: null }, rotate: null, depart: { dispatch: "none", arrival: "none", dispatched_at_ms: null, arrived_at_ms: null, request: null, callback: null, failure: null } }] } }
+      }
+      throw new Error(`unexpected request ${path}`)
+    })
+    const wrapper = await mountPage()
+    await wrapper.findAll("button").find((button) => button.text().includes("料架"))?.trigger("click")
+    expect(wrapper.text()).toContain("无转向")
+  })
+
+  it("refreshes device status only after clicking and deduplicates devices", async () => {
+    const duplicateSnapshot = { ...snapshot, scans: [
+      { ...snapshot.scans[0], code: "SCAN1" },
+      { ...snapshot.scans[0], code: "SCAN2" },
+    ] }
+    request.mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/v1/work-lines?")) return { items: [line], total: 1 }
+      if (path === "/api/v1/work-lines/3/smt-manual") return duplicateSnapshot
+      if (path === "/api/v1/devices/8/refresh") return { result: { devices: [] } }
+      throw new Error(`unexpected request ${path}`)
+    })
+    const wrapper = await mountPage(["asset:workline:read", "asset:device:refresh"])
+    expect(request.mock.calls.filter(([path]) => path === "/api/v1/devices/8/refresh")).toHaveLength(0)
+    await wrapper.get("[data-testid=device-refresh]").trigger("click")
+    await flushPromises()
+    expect(request.mock.calls.filter(([path]) => path === "/api/v1/devices/8/refresh")).toHaveLength(1)
+  })
+
+})
