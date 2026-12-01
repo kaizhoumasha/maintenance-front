@@ -91,6 +91,7 @@ describe("SMT manual page", () => {
     const duplicateSnapshot = { ...snapshot, scans: [
       { ...snapshot.scans[0], code: "SCAN1" },
       { ...snapshot.scans[0], code: "SCAN2" },
+      { ...snapshot.scans[0], code: "OTHER", device_id: 99, device_code: "UNBOUND" },
     ] }
     request.mockImplementation(async (path: string) => {
       if (path.startsWith("/api/v1/work-lines?")) return { items: [line], total: 1 }
@@ -103,6 +104,7 @@ describe("SMT manual page", () => {
     await wrapper.get("[data-testid=device-refresh]").trigger("click")
     await flushPromises()
     expect(request.mock.calls.filter(([path]) => path === "/api/v1/devices/8/refresh")).toHaveLength(1)
+    expect(request.mock.calls.some(([path]) => path === "/api/v1/devices/99/refresh")).toBe(false)
   })
 
 })

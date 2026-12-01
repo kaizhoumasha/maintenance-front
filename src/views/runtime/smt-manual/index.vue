@@ -120,7 +120,11 @@ async function refreshDevices() {
   if (!canRefreshDevices.value || !snapshot.value || deviceRefreshing.value) return
   const workLineId = selectedId.value
   const generation = ++deviceRefreshGeneration
-  const deviceIds = [...new Set((snapshot.value.scans ?? []).map((item) => item.device_id).filter((id): id is number => id != null))]
+  const boundDeviceCodes = new Set(Object.values(selectedLine.value?.device_bindings ?? {}))
+  const deviceIds = [...new Set((snapshot.value.scans ?? [])
+    .filter((item) => item.device_code != null && boundDeviceCodes.has(item.device_code))
+    .map((item) => item.device_id)
+    .filter((id): id is number => id != null))]
   deviceRefreshing.value = true
   deviceNotice.value = ""
   const next: Record<number, DeviceStatus> = {}
