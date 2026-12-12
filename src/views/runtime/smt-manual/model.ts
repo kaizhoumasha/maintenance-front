@@ -64,6 +64,22 @@ export interface ScanPoint {
   events: ScanTrace[]
 }
 
+export interface BinMove {
+  transport_task_id: string
+  moves: Array<{
+    container_id: string
+    source: Record<string, unknown>
+    target: Record<string, unknown>
+  }>
+  submit: RackAction["submit"]
+  positions: Array<RackInteraction & {
+    container_id: string | null
+    milestone: string | null
+    final_position: Record<string, unknown> | null
+  }>
+  callback: RackInteraction | null
+}
+
 export interface Snapshot {
   observed_at_ms: number
   snapshot_revision?: Record<string, string>
@@ -89,9 +105,10 @@ export interface Snapshot {
   } | null
   positions: Array<{ code: string; object: "bin" | "rack"; capacity: number | null; occupied: number; in_transit: number }> | null
   scans: ScanPoint[] | null
-  inlet: { bins?: Array<Record<string, unknown>> } | null
+  inlet: { bins?: Array<Record<string, unknown>>; bin_moves?: BinMove[] } | null
   outlet: {
     bins?: Array<Record<string, unknown>>
+    bin_moves?: BinMove[]
     return_batch?: {
       request?: Record<string, unknown> | null
       response?: Record<string, unknown> | null
@@ -101,14 +118,6 @@ export interface Snapshot {
     } | null
   } | null
   racks: Record<string, RackRow[]> | null
-}
-
-export interface DeviceStatus {
-  result?: {
-    fetched_at?: string
-    fetched_at_ms?: number
-    devices?: Array<Record<string, unknown>>
-  }
 }
 
 export function positionBinding(line: WorkLine, code: string): string {

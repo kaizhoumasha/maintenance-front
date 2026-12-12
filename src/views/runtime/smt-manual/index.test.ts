@@ -105,6 +105,34 @@ describe("SMT manual page", () => {
     expect(record.text()).toContain('"message": "ACK"')
   })
 
+  it("shows completed return moves when the current OUTLET queue is empty", async () => {
+    const path = "/api/v1/integrations/http-exchanges/TRANSPORT/return-id/request"
+    const defaultRequest = request.getMockImplementation()!
+    request.mockImplementation(async (url: string) => {
+      if (url === path) return { data: { status: "SUCCEEDED" } }
+      if (url !== "/api/v1/work-lines/3/smt-manual") return defaultRequest(url)
+      return {
+        ...snapshot,
+        outlet: { bins: [], return_batch: null, bin_moves: [{
+          transport_task_id: "RETURN-1",
+          moves: [{ container_id: "BIN-1", source: { location_code: "CNV0302" }, target: { rack_id: "R1", rack_face: "90", slot_id: "S1" } }],
+          submit: null,
+          positions: [],
+          callback: { at_ms: 900, exchange_id: "return-id" },
+        }] },
+      }
+    })
+    const wrapper = await mountPage(["asset:workline:read", "integration:payload:read"])
+    await wrapper.findAll("button").find((button) => button.text().includes("回流交接"))?.trigger("click")
+    const entry = wrapper.get("details")
+    expect(entry.get("summary").text()).toContain("BIN-1")
+    expect(entry.text()).toContain("CNV0302 → R1 / 90 / S1")
+    expect(request).not.toHaveBeenCalledWith(path)
+    await entry.get('button[aria-label="查看WMS 执行回报 JSON"]').trigger("click")
+    await flushPromises()
+    expect(entry.text()).toContain('"status": "SUCCEEDED"')
+  })
+
   it("renders a rack without a rotate action", async () => {
     request.mockImplementation(async (path: string) => {
       if (path.startsWith("/api/v1/work-lines?")) return { items: [line], total: 1 }
@@ -169,24 +197,13 @@ describe("SMT manual page", () => {
     expect(wrapper.get("[data-place]").classes()).toContain("text-amber-200")
   })
 
-  it("refreshes device status only after clicking and deduplicates devices", async () => {
-    const duplicateSnapshot = { ...snapshot, scans: [
-      { ...snapshot.scans[0], code: "SCAN1" },
-      { ...snapshot.scans[0], code: "SCAN2" },
-      { ...snapshot.scans[0], code: "OTHER", device_id: 99, device_code: "UNBOUND" },
-    ] }
-    request.mockImplementation(async (path: string) => {
-      if (path.startsWith("/api/v1/work-lines?")) return { items: [line], total: 1 }
-      if (path === "/api/v1/work-lines/3/smt-manual") return duplicateSnapshot
-      if (path === "/api/v1/devices/8/refresh") return { result: { devices: [] } }
-      throw new Error(`unexpected request ${path}`)
-    })
+  it("shows scan events without a device status control", async () => {
     const wrapper = await mountPage(["asset:workline:read", "asset:device:refresh"])
-    expect(request.mock.calls.filter(([path]) => path === "/api/v1/devices/8/refresh")).toHaveLength(0)
-    await wrapper.get("[data-testid=device-refresh]").trigger("click")
-    await flushPromises()
-    expect(request.mock.calls.filter(([path]) => path === "/api/v1/devices/8/refresh")).toHaveLength(1)
-    expect(request.mock.calls.some(([path]) => path === "/api/v1/devices/99/refresh")).toBe(false)
+    await wrapper.get('button[aria-label="SCAN1"]').trigger("click")
+    expect(wrapper.text()).toContain("STATION_SCAN9")
+    expect(wrapper.text()).toContain("CMD-1")
+    expect(wrapper.find("[data-testid=device-refresh]").exists()).toBe(false)
+    expect(wrapper.text()).not.toContain("is_online")
+    expect(request.mock.calls.some(([path]) => path.startsWith("/api/v1/devices/"))).toBe(false)
   })
-
 })
