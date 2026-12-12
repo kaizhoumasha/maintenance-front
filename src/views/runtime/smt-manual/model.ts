@@ -34,18 +34,34 @@ export interface RackRow {
   actual_face?: string | null
 }
 
-export interface ScanInteraction {
-  kind: string
-  at_ms: number | null
-  body: Record<string, unknown>
-  command_code?: string | null
+export interface ScanTrace {
+  event: {
+    receipt_id: string | null
+    event_type: string
+    received_at_ms: number | null
+    exchange_id: string | null
+    data: Record<string, unknown> | null
+  }
+  commands: ScanCommand[]
+}
+
+export interface ScanCommand {
+  command_code: string
+  device_code: string
+  task_type: string
+  trigger_command_code: string | null
+  submit: {
+    request: { sent_at_ms: number | null; exchange_id: string | null; params: Record<string, unknown> | null }
+    ack: { received_at_ms: number | null; exchange_id: string | null; payload: Record<string, unknown> | null } | null
+  }
+  callback: { received_at_ms: number | null; exchange_id: string | null; result: string | null; data: Record<string, unknown> | null } | null
 }
 
 export interface ScanPoint {
   code: string
   device_id: number | null
   device_code: string | null
-  interactions: ScanInteraction[]
+  events: ScanTrace[]
 }
 
 export interface Snapshot {

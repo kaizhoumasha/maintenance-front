@@ -30,7 +30,21 @@ const snapshot = {
   task: { task_id: "TASK-1", business_type: "outbound", status: "EXECUTING", issued_timestamp: 900, other_open_count: 0 },
   recent_task: { task_id: "TASK-0", business_type: "inbound", status: "COMPLETED", issued_timestamp: 700, closed_at_ms: 800, cancel_reason: null },
   positions: [{ code: "FIVE_RACK", object: "rack", capacity: 3, occupied: 1, in_transit: 0 }],
-  scans: [{ code: "SCAN1", device_id: 8, device_code: "STATION_SCAN9", interactions: [{ kind: "COMMAND", at_ms: 800, body: { command_code: "CMD-1" }, command_code: "CMD-1" }] }],
+  scans: [{
+    code: "SCAN1", device_id: 8, device_code: "STATION_SCAN9",
+    events: [{
+      event: { receipt_id: "7", event_type: "SCAN_COMPLETED", received_at_ms: 800, exchange_id: "event-id", data: { bin_code: "BIN-1" } },
+      commands: [{
+        command_code: "CMD-1", device_code: "STATION_SCAN9", task_type: "MOVE_FORWARD",
+        trigger_command_code: null,
+        submit: {
+          request: { params: { bin_code: "BIN-1" }, sent_at_ms: 810, exchange_id: "command-id" },
+          ack: { payload: { code: 200 }, received_at_ms: 820, exchange_id: "command-id" },
+        },
+        callback: { data: { actual_qty: 1 }, result: "SUCCESS", received_at_ms: 830, exchange_id: "report-id" },
+      }],
+    }],
+  }],
   inlet: { bins: [] },
   outlet: { bins: [], return_batch: { request: {}, response: {}, members: [{ sequence_no: 1, bin_code: "B-1", return_state: "READY", target: { rack_id: "R-1" } }], history_limit: 10, current_batch_limit: 4 } },
   racks: { FIVE_RACK: [] },
@@ -74,6 +88,23 @@ describe("SMT manual page", () => {
     await wrapper.findAll("button").find((button) => button.text().includes("回流交接"))?.trigger("click")
     expect(wrapper.text()).toContain("B-1")
   })
+  it("opens the command and callback from the originating scan event", async () => {
+    const path = "/api/v1/integrations/http-exchanges/ECS/command-id/response"
+    const readSnapshot = request.getMockImplementation()!
+    request.mockImplementation(async (url: string) => url === path ? { message: "ACK" } : readSnapshot(url))
+    const wrapper = await mountPage(["asset:workline:read", "integration:payload:read"])
+    await wrapper.get('button[aria-label="SCAN1"]').trigger("click")
+    const record = wrapper.get("details[data-scan-event]")
+    expect(record.get("summary").text()).toContain("BIN-1")
+    expect(record.text()).toContain("MOVE_FORWARD")
+    expect(record.text()).toContain("SUCCESS")
+    expect(request).not.toHaveBeenCalledWith(path)
+    await record.get('button[aria-label="查看ECS 同步 ACK JSON"]').trigger("click")
+    await flushPromises()
+    expect(request).toHaveBeenCalledWith(path)
+    expect(record.text()).toContain('"message": "ACK"')
+  })
+
   it("renders a rack without a rotate action", async () => {
     request.mockImplementation(async (path: string) => {
       if (path.startsWith("/api/v1/work-lines?")) return { items: [line], total: 1 }
@@ -157,4 +188,5 @@ describe("SMT manual page", () => {
     expect(request.mock.calls.filter(([path]) => path === "/api/v1/devices/8/refresh")).toHaveLength(1)
     expect(request.mock.calls.some(([path]) => path === "/api/v1/devices/99/refresh")).toBe(false)
   })
+
 })

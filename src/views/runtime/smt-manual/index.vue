@@ -9,6 +9,7 @@ import {
   positionBinding,
   type DeviceStatus,
   type RackAction,
+  type ScanCommand,
   type ScanPoint,
   type Snapshot,
   type WorkLine,
@@ -97,26 +98,36 @@ function rackInteractions(action: RackAction | null) {
   ] as const
 }
 
-const canReadRackBody = computed(() => session.hasPermission("integration:payload:read"))
-const rackBodyPath = ref<string | null>(null)
-const { data: rackBody, error: rackBodyError } = useQuery({
-  queryKey: computed(() => ["smt-manual", "rack-body", rackBodyPath.value]),
-  enabled: computed(() => canReadRackBody.value && rackBodyPath.value !== null),
+function scanCommandStages(command: ScanCommand) {
+  const { request, ack } = command.submit
+  const callback = command.callback
+  return [
+    { label: "WES 下发", side: "request", at: request.sent_at_ms, id: request.exchange_id, body: request.params, pending: "尚未下发" },
+    { label: "ECS 同步 ACK", side: "response", at: ack?.received_at_ms, id: ack?.exchange_id, body: ack?.payload, pending: "尚未收到 ACK" },
+    { label: "ECS 执行回报", side: "request", at: callback?.received_at_ms, id: callback?.exchange_id, body: callback ? { result: callback.result, data: callback.data } : null, pending: "尚无执行回报" },
+  ]
+}
+
+const canReadBody = computed(() => session.hasPermission("integration:payload:read"))
+const bodyPath = ref<string | null>(null)
+const { data: rawBody, error: bodyError } = useQuery({
+  queryKey: computed(() => ["smt-manual", "interaction-body", bodyPath.value]),
+  enabled: computed(() => canReadBody.value && bodyPath.value !== null),
   queryFn: ({ queryKey }) => getApi().request<unknown>(String(queryKey[2])),
   retry: false,
   gcTime: 0,
 })
 
-function rackInteractionPath(exchangeId: string, side: string) {
-  return `/api/v1/integrations/http-exchanges/TRANSPORT/${exchangeId}/${side}`
+function interactionPath(exchangeId: string, side: string, peer = "TRANSPORT") {
+  return `/api/v1/integrations/http-exchanges/${peer}/${exchangeId}/${side}`
 }
 
-function toggleRackBody(path: string) {
-  rackBodyPath.value = rackBodyPath.value === path ? null : path
+function toggleBody(path: string) {
+  bodyPath.value = bodyPath.value === path ? null : path
 }
 
-watch([selectedId, selectedPanel, canReadRackBody], () => {
-  rackBodyPath.value = null
+watch([selectedId, selectedPanel, canReadBody], () => {
+  bodyPath.value = null
 })
 
 function placeText(position: Record<string, unknown> | null | undefined) {
@@ -288,11 +299,60 @@ watch([selectedId, canRefreshDevices, deviceBindingKey, () => session.accessToke
                 <div v-for="key in ['is_online', 'mode', 'status']" :key="key"><span class="text-[var(--color-oxide)]">{{ key }}</span><p>{{ deviceState(scan(selectedPanel))?.[key] ?? "尚未读取" }}</p></div>
               </div>
               <div class="space-y-2">
-                <article v-for="(interaction, index) in (scan(selectedPanel)?.interactions ?? [])" :key="`${interaction.kind}-${index}`" class="border border-[var(--color-rule)] p-3">
-                  <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--color-oxide)]"><span>{{ interaction.kind }} · {{ formatTime(interaction.at_ms) }}</span><button class="inline-flex items-center gap-1" @click="copy(interaction.body, `scan-${selectedPanel}-${index}`)"><Check v-if="copied === `scan-${selectedPanel}-${index}`" :size="14" /><Copy v-else :size="14" />{{ copied === `scan-${selectedPanel}-${index}` ? "已复制" : "复制" }}</button></div>
-                  <pre class="mt-2 overflow-auto text-xs">{{ jsonText(interaction.body) }}</pre>
-                </article>
-                <p v-if="(scan(selectedPanel)?.interactions ?? []).length === 0" class="text-sm text-[var(--color-oxide)]">尚无报文</p>
+                <details
+                  v-for="({ event, commands }, index) in (scan(selectedPanel)?.events ?? [])"
+                  :key="event.receipt_id ?? event.exchange_id ?? index"
+                  data-scan-event
+                  class="border border-[var(--color-rule)] p-3"
+                >
+                  <summary class="cursor-pointer text-sm">
+                    <time class="font-mono">{{ formatTime(event.received_at_ms) }}</time>
+                    <span class="ml-2">{{ event.data?.bin_code ?? event.event_type }}</span>
+                    <span class="ml-2 text-[var(--color-oxide)]">{{ commands.length }} 条指令</span>
+                  </summary>
+                  <div class="mt-3 space-y-3">
+                    <div>
+                      <div class="flex items-center gap-2 text-xs">
+                        <span>ECS 上报 · {{ event.event_type }}</span>
+                        <button v-if="canReadBody && event.exchange_id" type="button" class="underline"
+                          aria-label="查看ECS 上报 JSON"
+                          :aria-expanded="bodyPath === interactionPath(event.exchange_id, 'request', 'ECS')"
+                          @click="toggleBody(interactionPath(event.exchange_id, 'request', 'ECS'))">JSON</button>
+                      </div>
+                      <pre v-if="event.data" class="mt-1 overflow-auto text-xs">{{ jsonText(event.data) }}</pre>
+                      <div v-if="canReadBody && event.exchange_id && bodyPath === interactionPath(event.exchange_id, 'request', 'ECS')">
+                        <p v-if="bodyError" role="alert" class="text-xs">报文暂不可用</p>
+                        <p v-else-if="rawBody === undefined" class="text-xs">正在读取报文</p>
+                        <pre v-else class="max-h-64 overflow-auto text-xs">{{ jsonText(rawBody) }}</pre>
+                      </div>
+                    </div>
+                    <p v-if="commands.length === 0" class="text-xs text-[var(--color-oxide)]">尚无关联指令</p>
+                    <section v-for="command in commands" :key="command.command_code" class="space-y-2 border-t border-[var(--color-rule)] pt-2">
+                      <p class="break-all font-mono text-xs">{{ command.task_type }} · {{ command.device_code }} · {{ command.command_code }}</p>
+                      <p v-if="command.trigger_command_code" class="break-all text-xs text-[var(--color-oxide)]">由指令 {{ command.trigger_command_code }} 的结果触发</p>
+                      <div class="grid gap-3 lg:grid-cols-3">
+                        <div v-for="stage in scanCommandStages(command)" :key="stage.label" class="min-w-0">
+                          <div class="flex flex-wrap items-center gap-2 text-xs">
+                            <span>{{ stage.label }}</span>
+                            <time v-if="stage.at != null" class="font-mono">{{ formatTime(stage.at) }}</time>
+                            <button v-if="canReadBody && stage.id" type="button" class="underline"
+                              :aria-label="`查看${stage.label} JSON`"
+                              :aria-expanded="bodyPath === interactionPath(stage.id, stage.side, 'ECS')"
+                              @click="toggleBody(interactionPath(stage.id, stage.side, 'ECS'))">JSON</button>
+                          </div>
+                          <p v-if="stage.at == null && !stage.id" class="mt-1 text-xs text-[var(--color-oxide)]">{{ stage.pending }}</p>
+                          <pre v-if="stage.body" class="mt-1 overflow-auto text-xs">{{ jsonText(stage.body) }}</pre>
+                          <div v-if="canReadBody && stage.id && bodyPath === interactionPath(stage.id, stage.side, 'ECS')">
+                            <p v-if="bodyError" role="alert" class="text-xs">报文暂不可用</p>
+                            <p v-else-if="rawBody === undefined" class="text-xs">正在读取报文</p>
+                            <pre v-else class="max-h-64 overflow-auto text-xs">{{ jsonText(rawBody) }}</pre>
+                          </div>
+                        </div>
+                      </div>
+                    </section>
+                  </div>
+                </details>
+                <p v-if="(scan(selectedPanel)?.events ?? []).length === 0" class="text-sm text-[var(--color-oxide)]">尚无扫码事件</p>
               </div>
             </div>
 
@@ -329,18 +389,18 @@ watch([selectedId, canRefreshDevices, deviceBindingKey, () => session.accessToke
                               <time v-if="record?.at_ms != null" class="font-mono">{{ formatTime(record?.at_ms) }}</time>
                               <span v-else aria-label="无时刻">—</span>
                               <button
-                                v-if="canReadRackBody && record?.exchange_id"
+                                v-if="canReadBody && record?.exchange_id"
                                 type="button"
                                 class="underline"
                                 :aria-label="`查看${label} JSON`"
-                                :aria-expanded="rackBodyPath === rackInteractionPath(record.exchange_id, side)"
-                                @click="toggleRackBody(rackInteractionPath(record.exchange_id, side))"
+                                :aria-expanded="bodyPath === interactionPath(record.exchange_id, side)"
+                                @click="toggleBody(interactionPath(record.exchange_id, side))"
                               >JSON</button>
                             </div>
-                            <div v-if="canReadRackBody && record?.exchange_id && rackBodyPath === rackInteractionPath(record.exchange_id, side)" class="mt-1">
-                              <p v-if="rackBodyError" role="alert" class="text-xs">报文暂不可用</p>
-                              <p v-else-if="rackBody === undefined" class="text-xs">正在读取报文</p>
-                              <pre v-else class="max-h-64 max-w-96 overflow-auto text-xs">{{ jsonText(rackBody) }}</pre>
+                            <div v-if="canReadBody && record?.exchange_id && bodyPath === interactionPath(record.exchange_id, side)" class="mt-1">
+                              <p v-if="bodyError" role="alert" class="text-xs">报文暂不可用</p>
+                              <p v-else-if="rawBody === undefined" class="text-xs">正在读取报文</p>
+                              <pre v-else class="max-h-64 max-w-96 overflow-auto text-xs">{{ jsonText(rawBody) }}</pre>
                             </div>
                           </div>
                         </div>
