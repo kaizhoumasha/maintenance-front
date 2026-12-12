@@ -30,7 +30,21 @@ const snapshot = {
   task: { task_id: "TASK-1", business_type: "outbound", status: "EXECUTING", issued_timestamp: 900, other_open_count: 0 },
   recent_task: { task_id: "TASK-0", business_type: "inbound", status: "COMPLETED", issued_timestamp: 700, closed_at_ms: 800, cancel_reason: null },
   positions: [{ code: "FIVE_RACK", object: "rack", capacity: 3, occupied: 1, in_transit: 0 }],
-  scans: [{ code: "SCAN1", device_id: 8, device_code: "STATION_SCAN9", interactions: [{ kind: "COMMAND", at_ms: 800, body: { command_code: "CMD-1" }, command_code: "CMD-1" }] }],
+  scans: [{
+    code: "SCAN1", device_id: 8, device_code: "STATION_SCAN9",
+    events: [{
+      event: { receipt_id: "7", event_type: "SCAN_COMPLETED", received_at_ms: 800, exchange_id: "event-id", data: { bin_code: "BIN-1" } },
+      commands: [{
+        command_code: "CMD-1", device_code: "STATION_SCAN9", task_type: "MOVE_FORWARD",
+        trigger_command_code: null,
+        submit: {
+          request: { params: { bin_code: "BIN-1" }, sent_at_ms: 810, exchange_id: "command-id" },
+          ack: { payload: { code: 200 }, received_at_ms: 820, exchange_id: "command-id" },
+        },
+        callback: { data: { actual_qty: 1 }, result: "SUCCESS", received_at_ms: 830, exchange_id: "report-id" },
+      }],
+    }],
+  }],
   inlet: { bins: [] },
   outlet: { bins: [], return_batch: { request: {}, response: {}, members: [{ sequence_no: 1, bin_code: "B-1", return_state: "READY", target: { rack_id: "R-1" } }], history_limit: 10, current_batch_limit: 4 } },
   racks: { FIVE_RACK: [] },
@@ -74,35 +88,124 @@ describe("SMT manual page", () => {
     await wrapper.findAll("button").find((button) => button.text().includes("回流交接"))?.trigger("click")
     expect(wrapper.text()).toContain("B-1")
   })
+  it("opens the command and callback from the originating scan event", async () => {
+    const path = "/api/v1/integrations/http-exchanges/ECS/command-id/response"
+    const readSnapshot = request.getMockImplementation()!
+    request.mockImplementation(async (url: string) => url === path ? { message: "ACK" } : readSnapshot(url))
+    const wrapper = await mountPage(["asset:workline:read", "integration:payload:read"])
+    await wrapper.get('button[aria-label="SCAN1"]').trigger("click")
+    const record = wrapper.get("details[data-scan-event]")
+    expect(record.get("summary").text()).toContain("BIN-1")
+    expect(record.text()).toContain("MOVE_FORWARD")
+    expect(record.text()).toContain("SUCCESS")
+    expect(request).not.toHaveBeenCalledWith(path)
+    await record.get('button[aria-label="查看ECS 同步 ACK JSON"]').trigger("click")
+    await flushPromises()
+    expect(request).toHaveBeenCalledWith(path)
+    expect(record.text()).toContain('"message": "ACK"')
+  })
+
+  it("shows completed return moves when the current OUTLET queue is empty", async () => {
+    const path = "/api/v1/integrations/http-exchanges/TRANSPORT/return-id/request"
+    const defaultRequest = request.getMockImplementation()!
+    request.mockImplementation(async (url: string) => {
+      if (url === path) return { data: { status: "SUCCEEDED" } }
+      if (url !== "/api/v1/work-lines/3/smt-manual") return defaultRequest(url)
+      return {
+        ...snapshot,
+        outlet: { bins: [], return_batch: null, bin_moves: [{
+          transport_task_id: "RETURN-1",
+          moves: [{ container_id: "BIN-1", source: { location_code: "CNV0302" }, target: { rack_id: "R1", rack_face: "90", slot_id: "S1" } }],
+          submit: null,
+          positions: [],
+          callback: { at_ms: 900, exchange_id: "return-id" },
+        }] },
+      }
+    })
+    const wrapper = await mountPage(["asset:workline:read", "integration:payload:read"])
+    await wrapper.findAll("button").find((button) => button.text().includes("回流交接"))?.trigger("click")
+    const entry = wrapper.get("details")
+    expect(entry.get("summary").text()).toContain("BIN-1")
+    expect(entry.text()).toContain("CNV0302 → R1 / 90 / S1")
+    expect(request).not.toHaveBeenCalledWith(path)
+    await entry.get('button[aria-label="查看WMS 执行回报 JSON"]').trigger("click")
+    await flushPromises()
+    expect(entry.text()).toContain('"status": "SUCCEEDED"')
+  })
+
   it("renders a rack without a rotate action", async () => {
     request.mockImplementation(async (path: string) => {
       if (path.startsWith("/api/v1/work-lines?")) return { items: [line], total: 1 }
       if (path === "/api/v1/work-lines/3/smt-manual") {
-        return { ...snapshot, racks: { FIVE_RACK: [{ rack_id: "R-1", rack_face: "A", enter: { dispatch: "accepted", arrival: "arrived", dispatched_at_ms: 1, arrived_at_ms: 2, request: null, callback: null, failure: null }, rotate: null, depart: { dispatch: "none", arrival: "none", dispatched_at_ms: null, arrived_at_ms: null, request: null, callback: null, failure: null } }] } }
+        const empty = { submit: null, callback: null }
+        return { ...snapshot, racks: { FIVE_RACK: [{ rack_id: "R-1", rack_face: "A", enter: empty, rotate: null, depart: empty }] } }
       }
       throw new Error(`unexpected request ${path}`)
     })
     const wrapper = await mountPage()
     await wrapper.findAll("button").find((button) => button.text().includes("料架"))?.trigger("click")
-    expect(wrapper.text()).toContain("无转向")
+    expect(wrapper.text()).toContain("初始面 A")
+    expect(wrapper.findAll("time")).toHaveLength(0)
+    expect(wrapper.findAll("button[aria-label^=查看]")).toHaveLength(0)
+    expect(wrapper.text()).toContain("未结束 1")
+    expect(wrapper.text()).toContain("其中在途 0")
   })
 
-  it("refreshes device status only after clicking and deduplicates devices", async () => {
-    const duplicateSnapshot = { ...snapshot, scans: [
-      { ...snapshot.scans[0], code: "SCAN1" },
-      { ...snapshot.scans[0], code: "SCAN2" },
-    ] }
+  it("shows rack interaction times and loads the selected WMS JSON on demand", async () => {
+    const submittedAt = 1_700_000_000_000
+    const reportedAt = 1_700_000_060_000
     request.mockImplementation(async (path: string) => {
       if (path.startsWith("/api/v1/work-lines?")) return { items: [line], total: 1 }
-      if (path === "/api/v1/work-lines/3/smt-manual") return duplicateSnapshot
-      if (path === "/api/v1/devices/8/refresh") return { result: { devices: [] } }
+      if (path === "/api/v1/work-lines/3/smt-manual") {
+        return {
+          ...snapshot,
+          observed_at_ms: reportedAt,
+          racks: {
+            FIVE_RACK: [{
+              rack_id: "R-2",
+              rack_face: "A",
+              actual_face: "B",
+              actual_position: { kind: "RACK_POSITION", location_code: "OUT99" },
+              enter: {
+                submit: {
+                  request: { at_ms: submittedAt, exchange_id: "submit-id" },
+                  response: { at_ms: submittedAt + 1000, exchange_id: "submit-id" },
+                },
+                callback: { at_ms: reportedAt, exchange_id: "report-id" },
+              },
+              rotate: null,
+              depart: { submit: null, callback: null },
+            }],
+          },
+        }
+      }
+      if (path === "/api/v1/integrations/http-exchanges/TRANSPORT/report-id/request") {
+        return { operation: "transport.task.resulted@v1", data: { rack_id: "R-2" } }
+      }
       throw new Error(`unexpected request ${path}`)
     })
-    const wrapper = await mountPage(["asset:workline:read", "asset:device:refresh"])
-    expect(request.mock.calls.filter(([path]) => path === "/api/v1/devices/8/refresh")).toHaveLength(0)
-    await wrapper.get("[data-testid=device-refresh]").trigger("click")
+    const wrapper = await mountPage(["asset:workline:read", "integration:payload:read"])
+    await wrapper.findAll("button").find((button) => button.text().includes("料架"))?.trigger("click")
+    expect(wrapper.findAll("time").map((item) => item.text())).toEqual(
+      [submittedAt, submittedAt + 1000, reportedAt]
+        .map((at) => new Date(at).toLocaleTimeString("zh-CN", { hour12: false })),
+    )
+    expect(request).not.toHaveBeenCalledWith(expect.stringContaining("/integrations/"))
+    await wrapper.get('button[aria-label="查看WMS 执行回报 JSON"]').trigger("click")
     await flushPromises()
-    expect(request.mock.calls.filter(([path]) => path === "/api/v1/devices/8/refresh")).toHaveLength(1)
+    expect(wrapper.get("pre").text()).toContain("transport.task.resulted@v1")
+    expect(wrapper.text()).toContain("实际面 B")
+    expect(wrapper.text()).toContain("实际位置 OUT99")
+    expect(wrapper.get("[data-place]").classes()).toContain("text-amber-200")
   })
 
+  it("shows scan events without a device status control", async () => {
+    const wrapper = await mountPage(["asset:workline:read", "asset:device:refresh"])
+    await wrapper.get('button[aria-label="SCAN1"]').trigger("click")
+    expect(wrapper.text()).toContain("STATION_SCAN9")
+    expect(wrapper.text()).toContain("CMD-1")
+    expect(wrapper.find("[data-testid=device-refresh]").exists()).toBe(false)
+    expect(wrapper.text()).not.toContain("is_online")
+    expect(request.mock.calls.some(([path]) => path.startsWith("/api/v1/devices/"))).toBe(false)
+  })
 })

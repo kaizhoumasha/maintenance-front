@@ -14,14 +14,14 @@ export interface WorkLinePage {
   total: number
 }
 
+interface RackInteraction {
+  at_ms: number | null
+  exchange_id: string | null
+}
+
 export interface RackAction {
-  dispatch: "none" | "sending" | "failed" | "uncertain" | "accepted"
-  arrival: "none" | "waiting" | "arrived" | "time_unavailable"
-  dispatched_at_ms: number | null
-  arrived_at_ms: number | null
-  request: Record<string, unknown> | null
-  callback: Record<string, unknown> | null
-  failure: Record<string, unknown> | null
+  submit: { request: RackInteraction; response: RackInteraction | null } | null
+  callback: RackInteraction | null
 }
 
 export interface RackRow {
@@ -34,18 +34,50 @@ export interface RackRow {
   actual_face?: string | null
 }
 
-export interface ScanInteraction {
-  kind: string
-  at_ms: number | null
-  body: Record<string, unknown>
-  command_code?: string | null
+export interface ScanTrace {
+  event: {
+    receipt_id: string | null
+    event_type: string
+    received_at_ms: number | null
+    exchange_id: string | null
+    data: Record<string, unknown> | null
+  }
+  commands: ScanCommand[]
+}
+
+export interface ScanCommand {
+  command_code: string
+  device_code: string
+  task_type: string
+  trigger_command_code: string | null
+  submit: {
+    request: { sent_at_ms: number | null; exchange_id: string | null; params: Record<string, unknown> | null }
+    ack: { received_at_ms: number | null; exchange_id: string | null; payload: Record<string, unknown> | null } | null
+  }
+  callback: { received_at_ms: number | null; exchange_id: string | null; result: string | null; data: Record<string, unknown> | null } | null
 }
 
 export interface ScanPoint {
   code: string
   device_id: number | null
   device_code: string | null
-  interactions: ScanInteraction[]
+  events: ScanTrace[]
+}
+
+export interface BinMove {
+  transport_task_id: string
+  moves: Array<{
+    container_id: string
+    source: Record<string, unknown>
+    target: Record<string, unknown>
+  }>
+  submit: RackAction["submit"]
+  positions: Array<RackInteraction & {
+    container_id: string | null
+    milestone: string | null
+    final_position: Record<string, unknown> | null
+  }>
+  callback: RackInteraction | null
 }
 
 export interface Snapshot {
@@ -73,9 +105,10 @@ export interface Snapshot {
   } | null
   positions: Array<{ code: string; object: "bin" | "rack"; capacity: number | null; occupied: number; in_transit: number }> | null
   scans: ScanPoint[] | null
-  inlet: { bins?: Array<Record<string, unknown>> } | null
+  inlet: { bins?: Array<Record<string, unknown>>; bin_moves?: BinMove[] } | null
   outlet: {
     bins?: Array<Record<string, unknown>>
+    bin_moves?: BinMove[]
     return_batch?: {
       request?: Record<string, unknown> | null
       response?: Record<string, unknown> | null
@@ -85,14 +118,6 @@ export interface Snapshot {
     } | null
   } | null
   racks: Record<string, RackRow[]> | null
-}
-
-export interface DeviceStatus {
-  result?: {
-    fetched_at?: string
-    fetched_at_ms?: number
-    devices?: Array<Record<string, unknown>>
-  }
 }
 
 export function positionBinding(line: WorkLine, code: string): string {

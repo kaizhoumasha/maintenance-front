@@ -1,32 +1,27 @@
 <script setup lang="ts">
 import { useQuery } from "@tanstack/vue-query"
-import { AlertCircle, Check, ChevronDown, Clock3, Copy, RefreshCw } from "@lucide/vue"
+import { AlertCircle, Check, ChevronDown, Copy } from "@lucide/vue"
 import { computed, ref, watch } from "vue"
 import { getApi } from "@/app/api"
 import { useSessionStore } from "@/auth/session"
 import {
   normalizeSnapshot,
   positionBinding,
-  type DeviceStatus,
   type RackAction,
-  type RackRow,
+  type BinMove,
+  type ScanCommand,
   type ScanPoint,
   type Snapshot,
   type WorkLine,
   type WorkLinePage,
 } from "./model"
-import { arrivalText, dispatchText, isOverdue, jsonText } from "./status"
+import { confirmedPoint, jsonText, pointDiffers } from "./status"
 
 const session = useSessionStore()
 const selectedId = ref<number | null>(null)
 const selectedPanel = ref<string | null>(null)
 const copied = ref<string | null>(null)
-const deviceStatuses = ref<Record<number, DeviceStatus>>({})
-const deviceNotice = ref("")
-const deviceRefreshing = ref(false)
-let deviceRefreshGeneration = 0
-
-const canRefreshDevices = computed(() => session.hasPermission("asset:device:refresh"))
+const copyNotice = ref("")
 const { data: workLinePage, isPending: linesPending, error: linesError } = useQuery({
   queryKey: ["smt-manual", "work-lines"],
   queryFn: () => getApi().request<WorkLinePage>("/api/v1/work-lines?start=1&end=100"),
@@ -84,17 +79,72 @@ function togglePanel(key: string) {
   selectedPanel.value = selectedPanel.value === key ? null : key
 }
 
-function rackAction(action: RackAction | null, label: string) {
-  if (!action) return `${label}：无转向`
-  return `${label}：${dispatchText(action)} / ${arrivalText(action)}`
+const rackSlots = [
+  ["enter", "入场"],
+  ["rotate", "转向"],
+  ["depart", "离场"],
+] as const
+
+function rackInteractions(action: RackAction | null) {
+  return [
+    ["WES 下发", "request", action?.submit?.request],
+    ["WMS 同步回复", "response", action?.submit?.response],
+    ["WMS 执行回报", "request", action?.callback],
+  ] as const
 }
 
-function actionTone(action: RackAction | null) {
-  if (!action) return "border-[var(--color-rule)] bg-[var(--color-floor)]"
-  if (action.dispatch === "failed") return "border-rose-400/60 bg-rose-950/30 text-rose-200"
-  if (action.dispatch === "uncertain") return "border-amber-400/60 bg-amber-950/20 text-amber-100"
-  if (action.dispatch === "sending") return "border-sky-400/50 bg-sky-950/20 text-sky-100"
-  return "border-[var(--color-rule)] bg-[var(--color-floor)]"
+function binMoveInteractions(move: BinMove) {
+  return [
+    { label: "WES 下发", record: move.submit?.request, side: "request" },
+    { label: "WMS 同步回复", record: move.submit?.response, side: "response" },
+    ...move.positions.map((position) => ({
+      label: ["逐箱位置回报", position.container_id, position.milestone, locationLabel(position.final_position)].filter(Boolean).join(" · "),
+      record: position,
+      side: "request",
+    })),
+    { label: "WMS 执行回报", record: move.callback, side: "request" },
+  ]
+}
+
+function locationLabel(location: Record<string, unknown> | null) {
+  if (!location) return ""
+  return location.location_code ?? [location.rack_id, location.rack_face, location.slot_id].filter(Boolean).join(" / ")
+}
+
+function scanCommandStages(command: ScanCommand) {
+  const { request, ack } = command.submit
+  const callback = command.callback
+  return [
+    { label: "WES 下发", side: "request", at: request.sent_at_ms, id: request.exchange_id, body: request.params, pending: "尚未下发" },
+    { label: "ECS 同步 ACK", side: "response", at: ack?.received_at_ms, id: ack?.exchange_id, body: ack?.payload, pending: "尚未收到 ACK" },
+    { label: "ECS 执行回报", side: "request", at: callback?.received_at_ms, id: callback?.exchange_id, body: callback ? { result: callback.result, data: callback.data } : null, pending: "尚无执行回报" },
+  ]
+}
+
+const canReadBody = computed(() => session.hasPermission("integration:payload:read"))
+const bodyPath = ref<string | null>(null)
+const { data: rawBody, error: bodyError } = useQuery({
+  queryKey: computed(() => ["smt-manual", "interaction-body", bodyPath.value]),
+  enabled: computed(() => canReadBody.value && bodyPath.value !== null),
+  queryFn: ({ queryKey }) => getApi().request<unknown>(String(queryKey[2])),
+  retry: false,
+  gcTime: 0,
+})
+
+function interactionPath(exchangeId: string, side: string, peer = "TRANSPORT") {
+  return `/api/v1/integrations/http-exchanges/${peer}/${exchangeId}/${side}`
+}
+
+function toggleBody(path: string) {
+  bodyPath.value = bodyPath.value === path ? null : path
+}
+
+watch([selectedId, selectedPanel, canReadBody], () => {
+  bodyPath.value = null
+})
+
+function placeText(position: Record<string, unknown> | null | undefined) {
+  return confirmedPoint(position) ?? jsonText(position)
 }
 
 function formatTime(value: number | null | undefined) {
@@ -105,6 +155,7 @@ function formatTime(value: number | null | undefined) {
 async function copy(value: unknown, key: string) {
   const text = jsonText(value)
   if (!text) return
+  copyNotice.value = ""
   try {
     await navigator.clipboard.writeText(text)
     copied.value = key
@@ -112,47 +163,9 @@ async function copy(value: unknown, key: string) {
       if (copied.value === key) copied.value = null
     }, 1200)
   } catch {
-    deviceNotice.value = "复制失败，请手动选择报文"
+    copyNotice.value = "复制失败，请手动选择报文"
   }
 }
-
-async function refreshDevices() {
-  if (!canRefreshDevices.value || !snapshot.value || deviceRefreshing.value) return
-  const workLineId = selectedId.value
-  const generation = ++deviceRefreshGeneration
-  const deviceIds = [...new Set((snapshot.value.scans ?? []).map((item) => item.device_id).filter((id): id is number => id != null))]
-  deviceRefreshing.value = true
-  deviceNotice.value = ""
-  const next: Record<number, DeviceStatus> = {}
-  try {
-    for (const deviceId of deviceIds) {
-      try {
-        next[deviceId] = await getApi().request<DeviceStatus>(`/api/v1/devices/${deviceId}/refresh`, { method: "POST" })
-      } catch (error) {
-        deviceNotice.value = error instanceof Error ? error.message : "设备状态暂时不可用"
-      }
-    }
-    if (generation === deviceRefreshGeneration && selectedId.value === workLineId && canRefreshDevices.value) deviceStatuses.value = next
-  } finally {
-    if (generation === deviceRefreshGeneration) deviceRefreshing.value = false
-  }
-}
-
-function deviceState(item: ScanPoint | undefined) {
-  const result = deviceStatuses.value[item?.device_id ?? -1]?.result
-  const devices = result?.devices ?? []
-  return devices[0] ?? null
-}
-
-const deviceBindingKey = computed(() =>
-  (snapshot.value?.scans ?? []).map((item) => `${item.code}:${item.device_id ?? ""}`).join("|"),
-)
-watch([selectedId, canRefreshDevices, deviceBindingKey, () => session.accessToken], () => {
-  deviceRefreshGeneration += 1
-  deviceRefreshing.value = false
-  deviceStatuses.value = {}
-  deviceNotice.value = ""
-})
 
 </script>
 
@@ -165,7 +178,6 @@ watch([selectedId, canRefreshDevices, deviceBindingKey, () => session.accessToke
       </div>
       <div class="text-right text-sm text-[var(--color-oxide)]">
         <p>业务读取 {{ snapshot ? formatTime(snapshot.observed_at_ms) : "尚未读取" }}</p>
-        <p>设备状态 {{ canRefreshDevices ? (deviceRefreshing ? "读取中" : "按需读取") : "无权限" }}</p>
       </div>
     </header>
 
@@ -222,7 +234,8 @@ watch([selectedId, canRefreshDevices, deviceBindingKey, () => session.accessToke
               </div>
               <p class="mt-2 font-mono text-sm">{{ code }}</p>
               <p class="mt-1 text-xs text-[var(--color-oxide)]">{{ pointBinding(code) }}</p>
-              <p class="mt-2 text-xs text-[var(--color-oxide)]">容量 {{ point(code)?.capacity ?? "未登记" }} · 占用 {{ point(code)?.occupied ?? 0 }} · 在途 {{ point(code)?.in_transit ?? 0 }}</p>
+              <p v-if="rackLabels[code]" class="mt-2 text-xs text-[var(--color-oxide)]">额度 {{ point(code)?.capacity ?? "不限额" }} · 未结束 {{ point(code)?.occupied ?? 0 }} · 其中在途 {{ point(code)?.in_transit ?? 0 }}</p>
+              <p v-else class="mt-2 text-xs text-[var(--color-oxide)]">料箱</p>
             </button>
           </div>
 
@@ -235,16 +248,12 @@ watch([selectedId, canRefreshDevices, deviceBindingKey, () => session.accessToke
               :aria-label="code"
               @click="togglePanel(code)"
             >
-              <div class="flex items-start justify-between gap-2"><span class="font-mono text-sm">{{ code }}</span><RefreshCw :size="16" /></div>
+              <span class="font-mono text-sm">{{ code }}</span>
               <p class="mt-2 text-sm">{{ scan(code)?.device_code ?? "未绑定" }}</p>
-              <p class="mt-1 text-xs text-[var(--color-oxide)]">{{ canRefreshDevices ? (deviceState(scan(code)) ? "已读取" : "尚未读取") : "无权限" }}</p>
             </button>
           </div>
 
-          <div class="flex flex-wrap items-center gap-3">
-            <button v-if="canRefreshDevices" type="button" data-testid="device-refresh" class="inline-flex items-center gap-2 border border-[var(--color-rule)] px-3 py-2 text-sm text-[var(--color-oxide)] hover:border-[var(--color-lane)] hover:text-[var(--color-ink)] disabled:opacity-50" :disabled="deviceRefreshing" @click="refreshDevices"><RefreshCw :size="15" :class="deviceRefreshing ? 'animate-spin' : ''" />{{ deviceRefreshing ? "读取中" : "读取设备状态" }}</button>
-            <p v-if="deviceNotice" class="text-sm text-[var(--color-alert)]">{{ deviceNotice }}</p>
-          </div>
+          <p v-if="copyNotice" role="alert" class="text-sm text-[var(--color-alert)]">{{ copyNotice }}</p>
 
           <section v-if="selectedPanel" class="border-t border-[var(--color-rule)] pt-5" aria-live="polite">
             <div class="mb-4 flex items-center justify-between gap-3">
@@ -253,32 +262,174 @@ watch([selectedId, canRefreshDevices, deviceBindingKey, () => session.accessToke
             </div>
 
             <div v-if="selectedPanel.startsWith('SCAN')" class="space-y-4">
-              <div class="grid gap-3 text-sm md:grid-cols-4">
-                <div><span class="text-[var(--color-oxide)]">设备码</span><p class="font-mono">{{ scan(selectedPanel)?.device_code ?? "未绑定" }}</p></div>
-                <div v-for="key in ['is_online', 'mode', 'status']" :key="key"><span class="text-[var(--color-oxide)]">{{ key }}</span><p>{{ deviceState(scan(selectedPanel))?.[key] ?? "尚未读取" }}</p></div>
-              </div>
+              <p class="text-sm">设备码 <span class="font-mono">{{ scan(selectedPanel)?.device_code ?? "未绑定" }}</span></p>
               <div class="space-y-2">
-                <article v-for="(interaction, index) in (scan(selectedPanel)?.interactions ?? [])" :key="`${interaction.kind}-${index}`" class="border border-[var(--color-rule)] p-3">
-                  <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--color-oxide)]"><span>{{ interaction.kind }} · {{ formatTime(interaction.at_ms) }}</span><button class="inline-flex items-center gap-1" @click="copy(interaction.body, `scan-${selectedPanel}-${index}`)"><Check v-if="copied === `scan-${selectedPanel}-${index}`" :size="14" /><Copy v-else :size="14" />{{ copied === `scan-${selectedPanel}-${index}` ? "已复制" : "复制" }}</button></div>
-                  <pre class="mt-2 overflow-auto text-xs">{{ jsonText(interaction.body) }}</pre>
-                </article>
-                <p v-if="(scan(selectedPanel)?.interactions ?? []).length === 0" class="text-sm text-[var(--color-oxide)]">尚无报文</p>
+                <details
+                  v-for="({ event, commands }, index) in (scan(selectedPanel)?.events ?? [])"
+                  :key="event.receipt_id ?? event.exchange_id ?? index"
+                  data-scan-event
+                  class="border border-[var(--color-rule)] p-3"
+                >
+                  <summary class="cursor-pointer text-sm">
+                    <time class="font-mono">{{ formatTime(event.received_at_ms) }}</time>
+                    <span class="ml-2">{{ event.data?.bin_code ?? event.event_type }}</span>
+                    <span class="ml-2 text-[var(--color-oxide)]">{{ commands.length }} 条指令</span>
+                  </summary>
+                  <div class="mt-3 space-y-3">
+                    <div>
+                      <div class="flex items-center gap-2 text-xs">
+                        <span>ECS 上报 · {{ event.event_type }}</span>
+                        <button v-if="canReadBody && event.exchange_id" type="button" class="underline"
+                          aria-label="查看ECS 上报 JSON"
+                          :aria-expanded="bodyPath === interactionPath(event.exchange_id, 'request', 'ECS')"
+                          @click="toggleBody(interactionPath(event.exchange_id, 'request', 'ECS'))">JSON</button>
+                      </div>
+                      <pre v-if="event.data" class="mt-1 overflow-auto text-xs">{{ jsonText(event.data) }}</pre>
+                      <div v-if="canReadBody && event.exchange_id && bodyPath === interactionPath(event.exchange_id, 'request', 'ECS')">
+                        <p v-if="bodyError" role="alert" class="text-xs">报文暂不可用</p>
+                        <p v-else-if="rawBody === undefined" class="text-xs">正在读取报文</p>
+                        <pre v-else class="max-h-64 overflow-auto text-xs">{{ jsonText(rawBody) }}</pre>
+                      </div>
+                    </div>
+                    <p v-if="commands.length === 0" class="text-xs text-[var(--color-oxide)]">尚无关联指令</p>
+                    <section v-for="command in commands" :key="command.command_code" class="space-y-2 border-t border-[var(--color-rule)] pt-2">
+                      <p class="break-all font-mono text-xs">{{ command.task_type }} · {{ command.device_code }} · {{ command.command_code }}</p>
+                      <p v-if="command.trigger_command_code" class="break-all text-xs text-[var(--color-oxide)]">由指令 {{ command.trigger_command_code }} 的结果触发</p>
+                      <div class="grid gap-3 lg:grid-cols-3">
+                        <div v-for="stage in scanCommandStages(command)" :key="stage.label" class="min-w-0">
+                          <div class="flex flex-wrap items-center gap-2 text-xs">
+                            <span>{{ stage.label }}</span>
+                            <time v-if="stage.at != null" class="font-mono">{{ formatTime(stage.at) }}</time>
+                            <button v-if="canReadBody && stage.id" type="button" class="underline"
+                              :aria-label="`查看${stage.label} JSON`"
+                              :aria-expanded="bodyPath === interactionPath(stage.id, stage.side, 'ECS')"
+                              @click="toggleBody(interactionPath(stage.id, stage.side, 'ECS'))">JSON</button>
+                          </div>
+                          <p v-if="stage.at == null && !stage.id" class="mt-1 text-xs text-[var(--color-oxide)]">{{ stage.pending }}</p>
+                          <pre v-if="stage.body" class="mt-1 overflow-auto text-xs">{{ jsonText(stage.body) }}</pre>
+                          <div v-if="canReadBody && stage.id && bodyPath === interactionPath(stage.id, stage.side, 'ECS')">
+                            <p v-if="bodyError" role="alert" class="text-xs">报文暂不可用</p>
+                            <p v-else-if="rawBody === undefined" class="text-xs">正在读取报文</p>
+                            <pre v-else class="max-h-64 overflow-auto text-xs">{{ jsonText(rawBody) }}</pre>
+                          </div>
+                        </div>
+                      </div>
+                    </section>
+                  </div>
+                </details>
+                <p v-if="(scan(selectedPanel)?.events ?? []).length === 0" class="text-sm text-[var(--color-oxide)]">尚无扫码事件</p>
               </div>
             </div>
 
             <div v-else-if="selectedPanel === 'INLET' || selectedPanel === 'OUTLET'" class="space-y-4">
-              <div class="overflow-auto"><table class="w-full min-w-[620px] text-left text-sm"><thead class="text-[var(--color-oxide)]"><tr><th class="p-2">时刻</th><th class="p-2">料箱</th><th class="p-2">状态</th><th class="p-2">扫描</th></tr></thead><tbody><tr v-for="(bin, index) in (selectedPanel === 'INLET' ? snapshot.inlet?.bins : snapshot.outlet?.bins)" :key="index" class="border-t border-[var(--color-rule)]"><td class="p-2 font-mono">{{ formatTime(Number(bin.recorded_at_ms)) }}</td><td class="p-2 font-mono">{{ bin.bin_code }}</td><td class="p-2">{{ bin.return_state ?? (bin.release_consumed ? "已释放" : "经过中") }}</td><td class="p-2 text-[var(--color-oxide)]">{{ bin.scan1 ? "SCAN1" : "" }} {{ bin.scan2 ? "SCAN2" : "" }} {{ bin.scan3 ? "SCAN3" : "" }} {{ bin.scan4 ? "SCAN4" : "" }}</td></tr></tbody></table></div>
+              <div v-if="selectedPanel === 'OUTLET'" class="space-y-2">
+                <h3 class="text-sm">待分配回架队列</h3>
+                <div v-if="snapshot.outlet?.bins?.length" class="overflow-auto">
+                  <table class="w-full text-left text-sm">
+                    <thead class="text-[var(--color-oxide)]">
+                      <tr><th class="p-2">料箱</th><th class="p-2">进入回流时间</th><th class="p-2">状态</th></tr>
+                    </thead>
+                    <tbody>
+                      <tr v-for="(bin, index) in snapshot.outlet.bins" :key="index" class="border-t border-[var(--color-rule)]">
+                        <td class="p-2 font-mono">{{ bin.bin_code }}</td>
+                        <td class="p-2 font-mono">{{ formatTime(Number(bin.recorded_at_ms)) }}</td>
+                        <td class="p-2">{{ bin.return_state === "READY" ? "待分配" : "等待放行确认" }}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+                <p v-else class="text-sm text-[var(--color-oxide)]">当前无待分配料箱</p>
+              </div>
               <div v-if="selectedPanel === 'OUTLET' && snapshot.outlet?.return_batch" class="space-y-3 border border-[var(--color-rule)] p-3">
                 <div class="flex justify-between text-sm"><span>当前 return_batch</span><button class="inline-flex items-center gap-1" @click="copy(snapshot.outlet.return_batch, 'return-batch')"><Check v-if="copied === 'return-batch'" :size="14" /><Copy v-else :size="14" />{{ copied === 'return-batch' ? "已复制" : "复制 JSON" }}</button></div>
                 <div v-if="snapshot.outlet.return_batch.members?.length" class="overflow-auto"><table class="w-full min-w-[520px] text-left text-sm"><thead class="text-[var(--color-oxide)]"><tr><th class="p-2">顺序</th><th class="p-2">料箱</th><th class="p-2">状态</th><th class="p-2">目标</th></tr></thead><tbody><tr v-for="member in snapshot.outlet.return_batch.members" :key="member.bin_code" class="border-t border-[var(--color-rule)]"><td class="p-2">{{ member.sequence_no ?? "未排序" }}</td><td class="p-2 font-mono">{{ member.bin_code }}</td><td class="p-2">{{ member.return_state }}</td><td class="p-2 text-xs">{{ member.target ? jsonText(member.target) : "未分配" }}</td></tr></tbody></table></div>
                 <pre class="overflow-auto text-xs">{{ jsonText(snapshot.outlet.return_batch) }}</pre>
               </div>
-              <p v-if="(selectedPanel === 'INLET' ? snapshot.inlet?.bins : snapshot.outlet?.bins)?.length === 0" class="text-sm text-[var(--color-oxide)]">当前没有料箱</p>
+              <div class="space-y-2">
+                <h3 class="text-sm">{{ selectedPanel === "INLET" ? "最近投箱搬运" : "最近回架搬运" }}</h3>
+                <details
+                  v-for="move in (selectedPanel === 'INLET' ? snapshot.inlet : snapshot.outlet)?.bin_moves ?? []"
+                  :key="move.transport_task_id"
+                  class="border border-[var(--color-rule)] p-3"
+                >
+                  <summary class="cursor-pointer text-sm">
+                    <span class="font-mono">{{ move.moves.map((member) => member.container_id).join("、") }}</span>
+                    <span class="ml-2 text-xs text-[var(--color-oxide)]">
+                      下发 {{ formatTime(move.submit?.request.at_ms) }} · 回报 {{ formatTime(move.callback?.at_ms) }}
+                    </span>
+                  </summary>
+                  <p class="mt-2 break-all font-mono text-xs text-[var(--color-oxide)]">{{ move.transport_task_id }}</p>
+                  <ul class="mt-2 space-y-1 text-xs">
+                    <li v-for="member in move.moves" :key="member.container_id">
+                      {{ member.container_id }} · {{ locationLabel(member.source) }} → {{ locationLabel(member.target) }}
+                    </li>
+                  </ul>
+                  <div class="mt-2 space-y-2">
+                    <div v-for="({ label, record, side }, index) in binMoveInteractions(move)" :key="index">
+                      <div class="flex flex-wrap items-center gap-2 text-xs">
+                        <span>{{ label }}</span>
+                        <time v-if="record?.at_ms != null" class="font-mono">{{ formatTime(record.at_ms) }}</time>
+                        <button v-if="canReadBody && record?.exchange_id" type="button" class="underline"
+                          :aria-label="`查看${label} JSON`"
+                          :aria-expanded="bodyPath === interactionPath(record.exchange_id, side)"
+                          @click="toggleBody(interactionPath(record.exchange_id, side))">JSON</button>
+                      </div>
+                      <div v-if="canReadBody && record?.exchange_id && bodyPath === interactionPath(record.exchange_id, side)">
+                        <p v-if="bodyError" role="alert" class="text-xs">报文暂不可用</p>
+                        <p v-else-if="rawBody === undefined" class="text-xs">正在读取报文</p>
+                        <pre v-else class="max-h-64 overflow-auto text-xs">{{ jsonText(rawBody) }}</pre>
+                      </div>
+                    </div>
+                  </div>
+                </details>
+                <p v-if="!((selectedPanel === 'INLET' ? snapshot.inlet : snapshot.outlet)?.bin_moves?.length)" class="text-xs text-[var(--color-oxide)]">暂无搬运记录</p>
+              </div>
             </div>
 
             <div v-else class="space-y-3">
-              <div class="overflow-auto"><table class="w-full min-w-[780px] text-left text-sm"><thead class="text-[var(--color-oxide)]"><tr><th class="p-2">货架</th><th class="p-2">入场</th><th class="p-2">转向</th><th class="p-2">离场</th></tr></thead><tbody><tr v-for="rack in (snapshot.racks?.[selectedPanel] ?? [])" :key="rack.rack_id" class="border-t border-[var(--color-rule)]"><td class="p-2 font-mono">{{ rack.rack_id }}<span v-if="rack.rack_face" class="ml-2 text-[var(--color-oxide)]">/ {{ rack.rack_face }}</span><span v-if="rack.actual_position || rack.actual_face" class="mt-1 block text-xs text-amber-200">实际 {{ rack.actual_face ?? "" }} {{ rack.actual_position ? jsonText(rack.actual_position) : "" }}</span></td><td v-for="[action, label] in [[rack.enter, '入场'], [rack.rotate, '转向'], [rack.depart, '离场']]" :key="label" class="p-2"><div class="border p-2" :class="actionTone(action as RackAction | null)"><p>{{ rackAction(action as RackAction | null, label) }}</p><p v-if="action?.dispatched_at_ms" class="mt-1 text-xs text-[var(--color-oxide)]">{{ formatTime(action.dispatched_at_ms) }}<span v-if="isOverdue(action, snapshot.observed_at_ms)" class="ml-2 inline-flex items-center gap-1 text-[var(--color-alert)]"><Clock3 :size="13" />超过 20 分钟</span></p><button v-if="action?.request || action?.callback || action?.failure" class="mt-2 inline-flex items-center gap-1 text-xs text-[var(--color-oxide)]" @click="copy({ request: action.request, callback: action.callback, failure: action.failure }, `${selectedPanel}-${rack.rack_id}-${label}`)"><Check v-if="copied === `${selectedPanel}-${rack.rack_id}-${label}`" :size="13" /><Copy v-else :size="13" />{{ copied === `${selectedPanel}-${rack.rack_id}-${label}` ? "已复制" : "复制 JSON" }}</button></div></td></tr></tbody></table></div>
-              <p v-if="(snapshot.racks?.[selectedPanel] ?? []).length === 0" class="text-sm text-[var(--color-oxide)]">当前没有货架</p>
+              <p class="text-sm text-[var(--color-oxide)]">最近 10 条货架作业，含已离场。</p>
+              <div class="overflow-auto">
+                <table class="w-full min-w-[780px] text-left text-sm">
+                  <thead class="text-[var(--color-oxide)]">
+                    <tr><th class="p-2">货架</th><th class="p-2">入场</th><th class="p-2">转向</th><th class="p-2">离场</th></tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="(rack, index) in (snapshot.racks?.[selectedPanel] ?? [])" :key="`${rack.rack_id}-${index}`" class="border-t border-[var(--color-rule)]">
+                      <td class="p-2 font-mono">
+                        <p>{{ rack.rack_id }}</p>
+                        <p v-if="rack.rack_face" class="mt-1 text-xs text-[var(--color-oxide)]">初始面 {{ rack.rack_face }}</p>
+                        <p v-if="rack.actual_face" class="mt-1 text-xs">实际面 {{ rack.actual_face }}</p>
+                        <p v-if="rack.actual_position" data-place class="mt-1 text-xs" :class="pointDiffers(rack.actual_position, pointBinding(selectedPanel ?? '')) ? 'text-amber-200' : 'text-[var(--color-oxide)]'">实际位置 {{ placeText(rack.actual_position) }}</p>
+                      </td>
+                      <td v-for="[slot] in rackSlots" :key="slot" class="p-2 align-top">
+                        <div class="space-y-2">
+                          <div v-for="[label, side, record] in rackInteractions(rack[slot])" :key="label">
+                            <div class="flex flex-wrap items-center gap-x-2 text-xs">
+                              <span class="text-[var(--color-oxide)]">{{ label }}</span>
+                              <time v-if="record?.at_ms != null" class="font-mono">{{ formatTime(record?.at_ms) }}</time>
+                              <span v-else aria-label="无时刻">—</span>
+                              <button
+                                v-if="canReadBody && record?.exchange_id"
+                                type="button"
+                                class="underline"
+                                :aria-label="`查看${label} JSON`"
+                                :aria-expanded="bodyPath === interactionPath(record.exchange_id, side)"
+                                @click="toggleBody(interactionPath(record.exchange_id, side))"
+                              >JSON</button>
+                            </div>
+                            <div v-if="canReadBody && record?.exchange_id && bodyPath === interactionPath(record.exchange_id, side)" class="mt-1">
+                              <p v-if="bodyError" role="alert" class="text-xs">报文暂不可用</p>
+                              <p v-else-if="rawBody === undefined" class="text-xs">正在读取报文</p>
+                              <pre v-else class="max-h-64 max-w-96 overflow-auto text-xs">{{ jsonText(rawBody) }}</pre>
+                            </div>
+                          </div>
+                        </div>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <p v-if="(snapshot.racks?.[selectedPanel] ?? []).length === 0" class="text-sm text-[var(--color-oxide)]">最近没有货架</p>
             </div>
           </section>
         </article>
