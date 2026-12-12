@@ -199,6 +199,79 @@ describe("SMT manual page", () => {
     expect(wrapper.get("[data-place]").classes()).toContain("text-amber-200")
   })
 
+  // Value: protects=a failed exchange read stays on the scan and says the payload is unavailable; fails_when=the error is swallowed or the panel closes; why_new=the success path only covers a returned ACK; seam=none; no_claim=the server error body is not shown (query error only)
+  it("says the payload is unavailable when the exchange read fails", async () => {
+    const path = "/api/v1/integrations/http-exchanges/ECS/command-id/response"
+    const readSnapshot = request.getMockImplementation()!
+    request.mockImplementation(async (url: string) => {
+      if (url === path) throw new Error("unavailable")
+      return readSnapshot(url)
+    })
+    const wrapper = await mountPage(["asset:workline:read", "integration:payload:read"])
+    await wrapper.get('button[aria-label="SCAN1"]').trigger("click")
+    await wrapper.get('button[aria-label="查看ECS 同步 ACK JSON"]').trigger("click")
+    await flushPromises()
+    expect(wrapper.text()).toContain("报文暂不可用")
+  })
+
+  // Value: protects=a command with no ACK time and no exchange id says the ACK has not arrived; fails_when=a missing ACK is rendered as a time or a view button; why_new=the fixture command always has an ACK; seam=none; no_claim=ECS delivery (fixture only)
+  it("says an ACK has not arrived when the command has no acknowledgement", async () => {
+    request.mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/v1/work-lines?")) return { items: [line], total: 1 }
+      if (path === "/api/v1/work-lines/3/smt-manual") {
+        return {
+          ...snapshot,
+          scans: [{
+            ...snapshot.scans[0],
+            events: [{
+              ...snapshot.scans[0].events[0],
+              commands: [{
+                ...snapshot.scans[0].events[0].commands[0],
+                submit: { request: { params: null, sent_at_ms: null, exchange_id: null }, ack: null },
+                callback: null,
+              }],
+            }],
+          }],
+        }
+      }
+      throw new Error(`unexpected request ${path}`)
+    })
+    const wrapper = await mountPage(["asset:workline:read", "integration:payload:read"])
+    await wrapper.get('button[aria-label="SCAN1"]').trigger("click")
+    expect(wrapper.text()).toContain("尚未下发")
+    expect(wrapper.text()).toContain("尚未收到 ACK")
+    expect(wrapper.text()).toContain("尚无执行回报")
+  })
+
+  // Value: protects=an empty rack list says there is no recent rack, and a null capacity says the quota is unlimited; fails_when=an empty list is described as a current occupant or null capacity is described as unregistered; why_new=the rack fixtures always have a row and a numeric capacity; seam=none; no_claim=the backend null-versus-missing distinction (the snapshot collapses both)
+  it("says there is no recent rack and that a null quota is unlimited", async () => {
+    request.mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/v1/work-lines?")) return { items: [line], total: 1 }
+      if (path === "/api/v1/work-lines/3/smt-manual") {
+        return { ...snapshot, positions: [{ code: "FIVE_RACK", object: "rack", capacity: null, occupied: 0, in_transit: 0 }], racks: { FIVE_RACK: [] } }
+      }
+      throw new Error(`unexpected request ${path}`)
+    })
+    const wrapper = await mountPage()
+    expect(wrapper.text()).toContain("料箱")
+    expect(wrapper.text()).toContain("不限额")
+    await wrapper.findAll("button").find((button) => button.text().includes("料架"))?.trigger("click")
+    expect(wrapper.text()).toContain("最近没有货架")
+  })
+
+  // Value: protects=a refused clipboard keeps the operator on the page and says the copy failed; fails_when=the rejection is silent or the page navigates away; why_new=no test clicks the copy control; seam=none; no_claim=the system clipboard (writeText is stubbed)
+  it("says the copy failed when the clipboard refuses", async () => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: vi.fn().mockRejectedValue(new Error("denied")) },
+    })
+    const wrapper = await mountPage()
+    await wrapper.findAll("button").find((button) => button.text().includes("回流交接"))?.trigger("click")
+    await wrapper.findAll("button").find((button) => button.text().includes("复制 JSON"))?.trigger("click")
+    await flushPromises()
+    expect(wrapper.text()).toContain("复制失败，请手动选择报文")
+  })
+
   it("shows scan events without a device status control", async () => {
     const wrapper = await mountPage(["asset:workline:read", "asset:device:refresh"])
     await wrapper.get('button[aria-label="SCAN1"]').trigger("click")
