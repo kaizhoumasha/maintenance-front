@@ -84,6 +84,7 @@ export interface Snapshot {
   observed_at_ms: number
   snapshot_revision?: Record<string, string>
   work_line_id: number
+  business_code: "smt_manual"
   line_code: string
   line_name: string
   is_enabled: boolean

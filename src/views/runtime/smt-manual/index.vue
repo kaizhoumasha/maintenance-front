@@ -42,10 +42,10 @@ watch(
 
 const selectedLine = computed(() => lines.value.find((line) => line.id === selectedId.value) ?? null)
 const { data: rawSnapshot, isPending: snapshotPending, error: snapshotError } = useQuery({
-  queryKey: computed(() => ["smt-manual", "snapshot", selectedId.value]),
+  queryKey: computed(() => ["work-lines", selectedId.value, "sorting-task"] as const),
   enabled: computed(() => selectedId.value !== null),
   refetchInterval: 5000,
-  queryFn: () => getApi().request<Snapshot>(`/api/v1/work-lines/${selectedId.value}/smt-manual`),
+  queryFn: ({ queryKey: [, workLineId] }) => getApi().request<Snapshot>(`/api/v1/work-lines/${workLineId}/sorting-task`),
 })
 const snapshot = computed(() => (rawSnapshot.value ? normalizeSnapshot(rawSnapshot.value) : null))
 
