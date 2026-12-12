@@ -147,6 +147,8 @@ describe("SMT manual page", () => {
     expect(wrapper.text()).toContain("初始面 A")
     expect(wrapper.findAll("time")).toHaveLength(0)
     expect(wrapper.findAll("button[aria-label^=查看]")).toHaveLength(0)
+    expect(wrapper.text()).toContain("未结束 1")
+    expect(wrapper.text()).toContain("其中在途 0")
   })
 
   it("shows rack interaction times and loads the selected WMS JSON on demand", async () => {

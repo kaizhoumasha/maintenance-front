@@ -234,7 +234,8 @@ async function copy(value: unknown, key: string) {
               </div>
               <p class="mt-2 font-mono text-sm">{{ code }}</p>
               <p class="mt-1 text-xs text-[var(--color-oxide)]">{{ pointBinding(code) }}</p>
-              <p class="mt-2 text-xs text-[var(--color-oxide)]">容量 {{ point(code)?.capacity ?? "未登记" }} · 占用 {{ point(code)?.occupied ?? 0 }} · 在途 {{ point(code)?.in_transit ?? 0 }}</p>
+              <p v-if="rackLabels[code]" class="mt-2 text-xs text-[var(--color-oxide)]">额度 {{ point(code)?.capacity ?? "不限额" }} · 未结束 {{ point(code)?.occupied ?? 0 }} · 其中在途 {{ point(code)?.in_transit ?? 0 }}</p>
+              <p v-else class="mt-2 text-xs text-[var(--color-oxide)]">料箱</p>
             </button>
           </div>
 
