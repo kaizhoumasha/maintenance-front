@@ -207,7 +207,7 @@ describe("SMT manual page", () => {
     const turnedAt = 1_700_000_000_000
     request.mockImplementation(async (path: string) => {
       if (path.startsWith("/api/v1/work-lines?")) return { items: [line], total: 1 }
-      if (path === "/api/v1/work-lines/3/smt-manual") {
+      if (path === "/api/v1/work-lines/3/sorting-task") {
         const empty = { submit: null, callback: null }
         return {
           ...snapshot,
