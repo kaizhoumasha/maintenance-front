@@ -8,8 +8,9 @@
 
 - **当前仓库**: 只放前端。后端实现、接口逻辑和服务端代码在独立仓库处理
 - **后端项目**: `../maintenance-admin`（FastAPI）
-- **本地 API**: http://127.0.0.1:8000
-- **开发代理**: Vite 把 `/api` 转到 `http://127.0.0.1:8000`（见 `vite.config.ts`）
+- **联调 API**: http://100.96.0.2
+- **开发代理**: Vite 把 `/api` 转到 `http://100.96.0.2`（见 `vite.config.ts`）
+- **本机覆盖**: 设置 `VITE_API_PROXY_TARGET=http://127.0.0.1:8000` 可切回本机后端
 - **Swagger**: `ENVIRONMENT=local` 时为 http://127.0.0.1:8000/docs
 - **生产**: 页面与接口同域，由现有 nginx 反代，前端不另配 API 基址
 
@@ -34,7 +35,7 @@
 
 ```bash
 pnpm install
-pnpm dev       # Vite 开发服务器，/api 代理到 127.0.0.1:8000
+pnpm dev       # Vite 开发服务器，/api 代理到 100.96.0.2
 pnpm test      # vitest run
 pnpm build     # vue-tsc --noEmit && vite build
 ```

@@ -4,7 +4,9 @@
 
 ```bash
 pnpm install
-pnpm dev    # 开发服务器；/api 代理到 http://127.0.0.1:8000
+pnpm dev    # 开发服务器；/api 代理到 http://100.96.0.2
 pnpm test   # vitest run
 pnpm build  # vue-tsc --noEmit && vite build
 ```
+
+需要切回本机后端时设置 `VITE_API_PROXY_TARGET=http://127.0.0.1:8000`。
