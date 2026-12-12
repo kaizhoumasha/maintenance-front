@@ -23,6 +23,7 @@ const line = {
 const snapshot = {
   observed_at_ms: 1_000,
   work_line_id: 3,
+  business_code: "smt_manual",
   line_code: "KT16",
   line_name: "KT16",
   is_enabled: true,
@@ -70,7 +71,7 @@ describe("SMT manual page", () => {
     request.mockReset()
     request.mockImplementation(async (path: string) => {
       if (path.startsWith("/api/v1/work-lines?")) return { items: [line], total: 1 }
-      if (path === "/api/v1/work-lines/3/smt-manual") return snapshot
+      if (path === "/api/v1/work-lines/3/sorting-task") return snapshot
       throw new Error(`unexpected request ${path}`)
     })
   })
@@ -110,7 +111,7 @@ describe("SMT manual page", () => {
     const defaultRequest = request.getMockImplementation()!
     request.mockImplementation(async (url: string) => {
       if (url === path) return { data: { status: "SUCCEEDED" } }
-      if (url !== "/api/v1/work-lines/3/smt-manual") return defaultRequest(url)
+      if (url !== "/api/v1/work-lines/3/sorting-task") return defaultRequest(url)
       return {
         ...snapshot,
         outlet: { bins: [], return_batch: null, bin_moves: [{
@@ -136,7 +137,7 @@ describe("SMT manual page", () => {
   it("renders a rack without a rotate action", async () => {
     request.mockImplementation(async (path: string) => {
       if (path.startsWith("/api/v1/work-lines?")) return { items: [line], total: 1 }
-      if (path === "/api/v1/work-lines/3/smt-manual") {
+      if (path === "/api/v1/work-lines/3/sorting-task") {
         const empty = { submit: null, callback: null }
         return { ...snapshot, racks: { FIVE_RACK: [{ rack_id: "R-1", rack_face: "A", enter: empty, rotate: null, depart: empty }] } }
       }
@@ -157,7 +158,7 @@ describe("SMT manual page", () => {
     const reportedAt = 1_700_000_060_000
     request.mockImplementation(async (path: string) => {
       if (path.startsWith("/api/v1/work-lines?")) return { items: [line], total: 1 }
-      if (path === "/api/v1/work-lines/3/smt-manual") {
+      if (path === "/api/v1/work-lines/3/sorting-task") {
         return {
           ...snapshot,
           observed_at_ms: reportedAt,
@@ -255,7 +256,7 @@ describe("SMT manual page", () => {
   it("says an ACK has not arrived when the command has no acknowledgement", async () => {
     request.mockImplementation(async (path: string) => {
       if (path.startsWith("/api/v1/work-lines?")) return { items: [line], total: 1 }
-      if (path === "/api/v1/work-lines/3/smt-manual") {
+      if (path === "/api/v1/work-lines/3/sorting-task") {
         return {
           ...snapshot,
           scans: [{
@@ -284,7 +285,7 @@ describe("SMT manual page", () => {
   it("says there is no recent rack and that a null quota is unlimited", async () => {
     request.mockImplementation(async (path: string) => {
       if (path.startsWith("/api/v1/work-lines?")) return { items: [line], total: 1 }
-      if (path === "/api/v1/work-lines/3/smt-manual") {
+      if (path === "/api/v1/work-lines/3/sorting-task") {
         return { ...snapshot, positions: [{ code: "FIVE_RACK", object: "rack", capacity: null, occupied: 0, in_transit: 0 }], racks: { FIVE_RACK: [] } }
       }
       throw new Error(`unexpected request ${path}`)
