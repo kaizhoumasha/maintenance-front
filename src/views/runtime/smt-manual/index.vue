@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useQuery } from "@tanstack/vue-query"
-import { AlertCircle, Check, ChevronDown, Clock3, Copy, RefreshCw } from "@lucide/vue"
+import { AlertCircle, Check, ChevronDown, Copy, RefreshCw } from "@lucide/vue"
 import { computed, ref, watch } from "vue"
 import { getApi } from "@/app/api"
 import { useSessionStore } from "@/auth/session"
@@ -9,13 +9,12 @@ import {
   positionBinding,
   type DeviceStatus,
   type RackAction,
-  type RackRow,
   type ScanPoint,
   type Snapshot,
   type WorkLine,
   type WorkLinePage,
 } from "./model"
-import { arrivalText, dispatchText, isOverdue, jsonText } from "./status"
+import { confirmedPoint, jsonText, pointDiffers } from "./status"
 
 const session = useSessionStore()
 const selectedId = ref<number | null>(null)
@@ -84,17 +83,44 @@ function togglePanel(key: string) {
   selectedPanel.value = selectedPanel.value === key ? null : key
 }
 
-function rackAction(action: RackAction | null, label: string) {
-  if (!action) return `${label}：无转向`
-  return `${label}：${dispatchText(action)} / ${arrivalText(action)}`
+const rackSlots = [
+  ["enter", "入场"],
+  ["rotate", "转向"],
+  ["depart", "离场"],
+] as const
+
+function rackInteractions(action: RackAction | null) {
+  return [
+    ["WES 下发", "request", action?.submit?.request],
+    ["WMS 同步回复", "response", action?.submit?.response],
+    ["WMS 执行回报", "request", action?.callback],
+  ] as const
 }
 
-function actionTone(action: RackAction | null) {
-  if (!action) return "border-[var(--color-rule)] bg-[var(--color-floor)]"
-  if (action.dispatch === "failed") return "border-rose-400/60 bg-rose-950/30 text-rose-200"
-  if (action.dispatch === "uncertain") return "border-amber-400/60 bg-amber-950/20 text-amber-100"
-  if (action.dispatch === "sending") return "border-sky-400/50 bg-sky-950/20 text-sky-100"
-  return "border-[var(--color-rule)] bg-[var(--color-floor)]"
+const canReadRackBody = computed(() => session.hasPermission("integration:payload:read"))
+const rackBodyPath = ref<string | null>(null)
+const { data: rackBody, error: rackBodyError } = useQuery({
+  queryKey: computed(() => ["smt-manual", "rack-body", rackBodyPath.value]),
+  enabled: computed(() => canReadRackBody.value && rackBodyPath.value !== null),
+  queryFn: ({ queryKey }) => getApi().request<unknown>(String(queryKey[2])),
+  retry: false,
+  gcTime: 0,
+})
+
+function rackInteractionPath(exchangeId: string, side: string) {
+  return `/api/v1/integrations/http-exchanges/TRANSPORT/${exchangeId}/${side}`
+}
+
+function toggleRackBody(path: string) {
+  rackBodyPath.value = rackBodyPath.value === path ? null : path
+}
+
+watch([selectedId, selectedPanel, canReadRackBody], () => {
+  rackBodyPath.value = null
+})
+
+function placeText(position: Record<string, unknown> | null | undefined) {
+  return confirmedPoint(position) ?? jsonText(position)
 }
 
 function formatTime(value: number | null | undefined) {
@@ -281,8 +307,49 @@ watch([selectedId, canRefreshDevices, deviceBindingKey, () => session.accessToke
             </div>
 
             <div v-else class="space-y-3">
-              <div class="overflow-auto"><table class="w-full min-w-[780px] text-left text-sm"><thead class="text-[var(--color-oxide)]"><tr><th class="p-2">货架</th><th class="p-2">入场</th><th class="p-2">转向</th><th class="p-2">离场</th></tr></thead><tbody><tr v-for="rack in (snapshot.racks?.[selectedPanel] ?? [])" :key="rack.rack_id" class="border-t border-[var(--color-rule)]"><td class="p-2 font-mono">{{ rack.rack_id }}<span v-if="rack.rack_face" class="ml-2 text-[var(--color-oxide)]">/ {{ rack.rack_face }}</span><span v-if="rack.actual_position || rack.actual_face" class="mt-1 block text-xs text-amber-200">实际 {{ rack.actual_face ?? "" }} {{ rack.actual_position ? jsonText(rack.actual_position) : "" }}</span></td><td v-for="[action, label] in [[rack.enter, '入场'], [rack.rotate, '转向'], [rack.depart, '离场']]" :key="label" class="p-2"><div class="border p-2" :class="actionTone(action as RackAction | null)"><p>{{ rackAction(action as RackAction | null, label) }}</p><p v-if="action?.dispatched_at_ms" class="mt-1 text-xs text-[var(--color-oxide)]">{{ formatTime(action.dispatched_at_ms) }}<span v-if="isOverdue(action, snapshot.observed_at_ms)" class="ml-2 inline-flex items-center gap-1 text-[var(--color-alert)]"><Clock3 :size="13" />超过 20 分钟</span></p><button v-if="action?.request || action?.callback || action?.failure" class="mt-2 inline-flex items-center gap-1 text-xs text-[var(--color-oxide)]" @click="copy({ request: action.request, callback: action.callback, failure: action.failure }, `${selectedPanel}-${rack.rack_id}-${label}`)"><Check v-if="copied === `${selectedPanel}-${rack.rack_id}-${label}`" :size="13" /><Copy v-else :size="13" />{{ copied === `${selectedPanel}-${rack.rack_id}-${label}` ? "已复制" : "复制 JSON" }}</button></div></td></tr></tbody></table></div>
-              <p v-if="(snapshot.racks?.[selectedPanel] ?? []).length === 0" class="text-sm text-[var(--color-oxide)]">当前没有货架</p>
+              <p class="text-sm text-[var(--color-oxide)]">最近 10 条货架作业，含已离场。</p>
+              <div class="overflow-auto">
+                <table class="w-full min-w-[780px] text-left text-sm">
+                  <thead class="text-[var(--color-oxide)]">
+                    <tr><th class="p-2">货架</th><th class="p-2">入场</th><th class="p-2">转向</th><th class="p-2">离场</th></tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="(rack, index) in (snapshot.racks?.[selectedPanel] ?? [])" :key="`${rack.rack_id}-${index}`" class="border-t border-[var(--color-rule)]">
+                      <td class="p-2 font-mono">
+                        <p>{{ rack.rack_id }}</p>
+                        <p v-if="rack.rack_face" class="mt-1 text-xs text-[var(--color-oxide)]">初始面 {{ rack.rack_face }}</p>
+                        <p v-if="rack.actual_face" class="mt-1 text-xs">实际面 {{ rack.actual_face }}</p>
+                        <p v-if="rack.actual_position" data-place class="mt-1 text-xs" :class="pointDiffers(rack.actual_position, pointBinding(selectedPanel ?? '')) ? 'text-amber-200' : 'text-[var(--color-oxide)]'">实际位置 {{ placeText(rack.actual_position) }}</p>
+                      </td>
+                      <td v-for="[slot] in rackSlots" :key="slot" class="p-2 align-top">
+                        <div class="space-y-2">
+                          <div v-for="[label, side, record] in rackInteractions(rack[slot])" :key="label">
+                            <div class="flex flex-wrap items-center gap-x-2 text-xs">
+                              <span class="text-[var(--color-oxide)]">{{ label }}</span>
+                              <time v-if="record?.at_ms != null" class="font-mono">{{ formatTime(record?.at_ms) }}</time>
+                              <span v-else aria-label="无时刻">—</span>
+                              <button
+                                v-if="canReadRackBody && record?.exchange_id"
+                                type="button"
+                                class="underline"
+                                :aria-label="`查看${label} JSON`"
+                                :aria-expanded="rackBodyPath === rackInteractionPath(record.exchange_id, side)"
+                                @click="toggleRackBody(rackInteractionPath(record.exchange_id, side))"
+                              >JSON</button>
+                            </div>
+                            <div v-if="canReadRackBody && record?.exchange_id && rackBodyPath === rackInteractionPath(record.exchange_id, side)" class="mt-1">
+                              <p v-if="rackBodyError" role="alert" class="text-xs">报文暂不可用</p>
+                              <p v-else-if="rackBody === undefined" class="text-xs">正在读取报文</p>
+                              <pre v-else class="max-h-64 max-w-96 overflow-auto text-xs">{{ jsonText(rackBody) }}</pre>
+                            </div>
+                          </div>
+                        </div>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <p v-if="(snapshot.racks?.[selectedPanel] ?? []).length === 0" class="text-sm text-[var(--color-oxide)]">最近没有货架</p>
             </div>
           </section>
         </article>

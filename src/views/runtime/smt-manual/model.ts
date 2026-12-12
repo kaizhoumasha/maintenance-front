@@ -14,14 +14,14 @@ export interface WorkLinePage {
   total: number
 }
 
+interface RackInteraction {
+  at_ms: number | null
+  exchange_id: string | null
+}
+
 export interface RackAction {
-  dispatch: "none" | "sending" | "failed" | "uncertain" | "accepted"
-  arrival: "none" | "waiting" | "arrived" | "time_unavailable"
-  dispatched_at_ms: number | null
-  arrived_at_ms: number | null
-  request: Record<string, unknown> | null
-  callback: Record<string, unknown> | null
-  failure: Record<string, unknown> | null
+  submit: { request: RackInteraction; response: RackInteraction | null } | null
+  callback: RackInteraction | null
 }
 
 export interface RackRow {

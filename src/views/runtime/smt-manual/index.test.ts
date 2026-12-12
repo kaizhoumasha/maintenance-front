@@ -78,13 +78,64 @@ describe("SMT manual page", () => {
     request.mockImplementation(async (path: string) => {
       if (path.startsWith("/api/v1/work-lines?")) return { items: [line], total: 1 }
       if (path === "/api/v1/work-lines/3/smt-manual") {
-        return { ...snapshot, racks: { FIVE_RACK: [{ rack_id: "R-1", rack_face: "A", enter: { dispatch: "accepted", arrival: "arrived", dispatched_at_ms: 1, arrived_at_ms: 2, request: null, callback: null, failure: null }, rotate: null, depart: { dispatch: "none", arrival: "none", dispatched_at_ms: null, arrived_at_ms: null, request: null, callback: null, failure: null } }] } }
+        const empty = { submit: null, callback: null }
+        return { ...snapshot, racks: { FIVE_RACK: [{ rack_id: "R-1", rack_face: "A", enter: empty, rotate: null, depart: empty }] } }
       }
       throw new Error(`unexpected request ${path}`)
     })
     const wrapper = await mountPage()
     await wrapper.findAll("button").find((button) => button.text().includes("料架"))?.trigger("click")
-    expect(wrapper.text()).toContain("无转向")
+    expect(wrapper.text()).toContain("初始面 A")
+    expect(wrapper.findAll("time")).toHaveLength(0)
+    expect(wrapper.findAll("button[aria-label^=查看]")).toHaveLength(0)
+  })
+
+  it("shows rack interaction times and loads the selected WMS JSON on demand", async () => {
+    const submittedAt = 1_700_000_000_000
+    const reportedAt = 1_700_000_060_000
+    request.mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/v1/work-lines?")) return { items: [line], total: 1 }
+      if (path === "/api/v1/work-lines/3/smt-manual") {
+        return {
+          ...snapshot,
+          observed_at_ms: reportedAt,
+          racks: {
+            FIVE_RACK: [{
+              rack_id: "R-2",
+              rack_face: "A",
+              actual_face: "B",
+              actual_position: { kind: "RACK_POSITION", location_code: "OUT99" },
+              enter: {
+                submit: {
+                  request: { at_ms: submittedAt, exchange_id: "submit-id" },
+                  response: { at_ms: submittedAt + 1000, exchange_id: "submit-id" },
+                },
+                callback: { at_ms: reportedAt, exchange_id: "report-id" },
+              },
+              rotate: null,
+              depart: { submit: null, callback: null },
+            }],
+          },
+        }
+      }
+      if (path === "/api/v1/integrations/http-exchanges/TRANSPORT/report-id/request") {
+        return { operation: "transport.task.resulted@v1", data: { rack_id: "R-2" } }
+      }
+      throw new Error(`unexpected request ${path}`)
+    })
+    const wrapper = await mountPage(["asset:workline:read", "integration:payload:read"])
+    await wrapper.findAll("button").find((button) => button.text().includes("料架"))?.trigger("click")
+    expect(wrapper.findAll("time").map((item) => item.text())).toEqual(
+      [submittedAt, submittedAt + 1000, reportedAt]
+        .map((at) => new Date(at).toLocaleTimeString("zh-CN", { hour12: false })),
+    )
+    expect(request).not.toHaveBeenCalledWith(expect.stringContaining("/integrations/"))
+    await wrapper.get('button[aria-label="查看WMS 执行回报 JSON"]').trigger("click")
+    await flushPromises()
+    expect(wrapper.get("pre").text()).toContain("transport.task.resulted@v1")
+    expect(wrapper.text()).toContain("实际面 B")
+    expect(wrapper.text()).toContain("实际位置 OUT99")
+    expect(wrapper.get("[data-place]").classes()).toContain("text-amber-200")
   })
 
   it("refreshes device status only after clicking and deduplicates devices", async () => {
@@ -106,5 +157,4 @@ describe("SMT manual page", () => {
     expect(request.mock.calls.filter(([path]) => path === "/api/v1/devices/8/refresh")).toHaveLength(1)
     expect(request.mock.calls.some(([path]) => path === "/api/v1/devices/99/refresh")).toBe(false)
   })
-
 })
