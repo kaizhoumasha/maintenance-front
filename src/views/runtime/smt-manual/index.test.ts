@@ -145,6 +145,7 @@ describe("SMT manual page", () => {
     const wrapper = await mountPage()
     await wrapper.findAll("button").find((button) => button.text().includes("料架"))?.trigger("click")
     expect(wrapper.text()).toContain("初始面 A")
+    expect(wrapper.text()).not.toContain("转向")
     expect(wrapper.findAll("time")).toHaveLength(0)
     expect(wrapper.findAll("button[aria-label^=查看]")).toHaveLength(0)
     expect(wrapper.text()).toContain("未结束 1")
@@ -197,6 +198,42 @@ describe("SMT manual page", () => {
     expect(wrapper.text()).toContain("实际面 B")
     expect(wrapper.text()).toContain("实际位置 OUT99")
     expect(wrapper.get("[data-place]").classes()).toContain("text-amber-200")
+    expect(wrapper.text()).not.toContain("WES 下发")
+    expect(wrapper.text()).not.toContain("转向")
+  })
+
+  it("shows a rotate column only for racks that turned", async () => {
+    const turnedAt = 1_700_000_000_000
+    request.mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/v1/work-lines?")) return { items: [line], total: 1 }
+      if (path === "/api/v1/work-lines/3/smt-manual") {
+        const empty = { submit: null, callback: null }
+        return {
+          ...snapshot,
+          racks: {
+            FIVE_RACK: [
+              { rack_id: "R-1", rack_face: "A", enter: empty, rotate: null, depart: empty },
+              {
+                rack_id: "R-2",
+                rack_face: "B",
+                enter: empty,
+                rotate: { submit: { request: { at_ms: turnedAt, exchange_id: null }, response: null }, callback: null },
+                depart: empty,
+              },
+            ],
+          },
+        }
+      }
+      throw new Error(`unexpected request ${path}`)
+    })
+    const wrapper = await mountPage()
+    await wrapper.findAll("button").find((button) => button.text().includes("料架"))?.trigger("click")
+    expect(wrapper.findAll("th").map((item) => item.text())).not.toContain("转向")
+    expect(wrapper.text()).toContain("转向")
+    expect(wrapper.text()).not.toContain("无转向")
+    expect(wrapper.findAll("time").map((item) => item.text())).toEqual([
+      new Date(turnedAt).toLocaleTimeString("zh-CN", { hour12: false }),
+    ])
   })
 
   // Value: protects=a failed exchange read stays on the scan and says the payload is unavailable; fails_when=the error is swallowed or the panel closes; why_new=the success path only covers a returned ACK; seam=none; no_claim=the server error body is not shown (query error only)
