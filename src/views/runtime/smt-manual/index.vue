@@ -579,55 +579,6 @@ async function copy(value: unknown, key: string) {
 </template>
 
 <style scoped>
-.detail-well {
-  border: 1px solid var(--color-rule);
-  border-top: 2px solid var(--color-lane);
-  background: var(--color-plate);
-  padding: 1rem 1.1rem 1.15rem;
-}
-
-.station-rail {
-  display: grid;
-  gap: 0.75rem;
-}
-
-.station {
-  position: relative;
-  border: 1px solid var(--color-rule);
-  background: var(--color-plate);
-  padding: 0.9rem 0.9rem 0.95rem 1.65rem;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-}
-
-.station:hover {
-  border-color: rgb(62 198 255 / 0.45);
-}
-
-.station.is-open {
-  border-color: var(--color-lane);
-  background: rgb(62 198 255 / 0.08);
-}
-
-.station.is-open:hover {
-  border-color: var(--color-lane);
-}
-
-.station-node {
-  position: absolute;
-  top: 1.05rem;
-  left: 0.75rem;
-  width: 0.45rem;
-  height: 0.45rem;
-  background: var(--color-oxide);
-}
-
-.station.is-busy .station-node,
-.station.is-open .station-node {
-  background: var(--color-lane);
-}
-
 .trace > summary {
   display: flex;
   flex-wrap: wrap;
@@ -681,38 +632,5 @@ async function copy(value: unknown, key: string) {
   text-decoration: underline;
   text-underline-offset: 2px;
 }
-
-@media (min-width: 1024px) {
-  .station-rail {
-    --station-gap: 0.75rem;
-    position: relative;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
-    gap: var(--station-gap);
-    padding-top: 0.9rem;
-  }
-
-  .station-rail::before {
-    content: "";
-    position: absolute;
-    top: 0.2rem;
-    left: calc((100% - 4 * var(--station-gap)) / 10);
-    right: calc((100% - 4 * var(--station-gap)) / 10);
-    height: 1px;
-    background: rgb(147 164 188 / 0.7);
-    pointer-events: none;
-  }
-
-  .station {
-    min-height: 8.5rem;
-    padding: 0.85rem 0.85rem 0.95rem;
-  }
-
-  .station-node {
-    z-index: 1;
-    top: 0;
-    left: 50%;
-    transform: translate(-50%, calc(-50% - 0.7rem));
-    box-shadow: 0 0 0 3px var(--color-floor);
-  }
-}
 </style>
+<style scoped src="../stations.css"></style>
